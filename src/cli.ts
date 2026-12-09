@@ -15,7 +15,7 @@ import { get, getAll, ghFor, send, whoami } from './gh.ts';
 import { appendLine, focusPath, meDir, orgDir, readJson, sousHome, writeJson } from './home.ts';
 import { buildDenylist, findLeaks } from './leak.ts';
 import { applyCorrections, decidedTwice, isDuplicate, missingDecisions, verifyEvidence, type Correction } from './evidence.ts';
-import { assertHead, buildReview, dismissOwn, hasMarker, LintError, marker, postReview, signed, type Draft } from './post.ts';
+import { assertHead, buildReview, dismissOwn, hasMarker, LintError, marker, openQuestions, postReview, signed, type Draft } from './post.ts';
 import { commitAt, gateFails, lensRecall, meanTotals, parseAiReview, scoreCase, totals, type Case, type Gold, type Totals } from './replay.ts';
 import { assertOwnThread, reviewThreads, sousHasLastWord, threadIdFor, type PrComment } from './threads.ts';
 import { lintText } from './voice-lint.ts';
@@ -534,7 +534,9 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
 
     let payload;
     try {
-      payload = buildReview({ ...draft, findings: keep }, { pending, attribution: config.attribution, files, suggestions: profile.postSuggestions, ownPr });
+      const questionsFile = join(orgDir(draft.org), 'questions.md');
+      const questions = existsSync(questionsFile) ? openQuestions(readFileSync(questionsFile, 'utf8')) : [];
+      payload = buildReview({ ...draft, findings: keep }, { pending, attribution: config.attribution, files, suggestions: profile.postSuggestions, ownPr, questions });
     } catch (e) {
       if (e instanceof LintError) logEvent(draft.org, 'lint-refused', { pr: key, problems: e.problems });
       throw e;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { assertHead, buildReview as build, dismissOwn, hasMarker, LintError, rightLines, signed, type Draft } from '../src/post.ts';
+import { assertHead, buildReview as build, dismissOwn, hasMarker, heldBy, LintError, openQuestions, rightLines, signed, type Draft } from '../src/post.ts';
 import type { Gh } from '../src/gh.ts';
 
 const head = 'a'.repeat(40);
@@ -81,4 +81,30 @@ test('a range posts with start_line inside one hunk, and a broken range is refus
 test('post and mark refuse a head the PR has moved past', () => {
   assert.throws(() => assertHead('o/r#1', 'bbbbbbbbbbbbbbbb', 'aaaa', 'posting'), /moved to bbbbbbbbbbbb .*not posting/);
   assert.doesNotThrow(() => assertHead('o/r#1', 'aaaa', 'aaaa', 'marking'));
+});
+
+test('a finding an open question holds is refused: same PR, a cite of its file within 3 lines', () => {
+  const md = [
+    '<!-- canary -->',
+    '# Open questions',
+    '',
+    '## Keep the exemption per module?',
+    '',
+    '- **Where:** [o/r#1](https://github.com/o/r/pull/1), head `abc`.',
+    '- **Evidence:** `src/a.ts:5` lists the modules; `src/b.ts:40-44` reads them.',
+    '',
+    '## Something on another PR',
+    '',
+    '- **Where:** o/r#12, head `def`.',
+    '- **Evidence:** `src/a.ts:9`.',
+    '',
+  ].join('\n');
+  const qs = openQuestions(md);
+  assert.deepEqual(qs.map((q) => q.heading), ['Keep the exemption per module?', 'Something on another PR']);
+  assert.equal(heldBy(qs, 'o/r', 1, { path: 'src/a.ts', line: 3 })?.heading, 'Keep the exemption per module?');
+  assert.equal(heldBy(qs, 'o/r', 1, { path: 'src/a.ts', line: 9 }), undefined, 'more than 3 lines away, and #12 is another PR');
+  assert.ok(heldBy(qs, 'o/r', 1, { path: 'src/b.ts', line: 46 }), 'within 3 lines of a range');
+  assert.equal(heldBy(qs, 'o/r', 12, { path: 'src/a.ts', line: 3 }), undefined);
+  assert.throws(() => build(draft([major]), { pending: false, attribution: 'x', files, questions: qs }), /held by an open question/);
+  assert.doesNotThrow(() => build(draft([nit]), { pending: false, attribution: 'x', files, questions: qs }));
 });

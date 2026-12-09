@@ -43,11 +43,42 @@ export class LintError extends Error {
   }
 }
 
+/** One open entry of an org's questions.md: /learn removes an entry once it is answered, so every entry is open. */
+export type OpenQuestion = { heading: string; where: string; body: string };
+
+/** Splits questions.md into its `## ` entries, each with its **Where:** line. */
+export function openQuestions(text: string): OpenQuestion[] {
+  return text
+    .split(/^(?=## )/m)
+    .filter((e) => e.startsWith('## '))
+    .map((e) => ({ heading: e.slice(3, e.indexOf('\n') === -1 ? undefined : e.indexOf('\n')).trim(), where: /^- \*\*Where:\*\*(.*)$/m.exec(e)?.[1] ?? '', body: e }));
+}
+
+const escape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * The open question that holds a finding: its **Where:** names this PR, and it cites the finding's
+ * file within 3 lines of the anchor. Its "Until then" holds the comment until Sivantha answers.
+ */
+export function heldBy(questions: OpenQuestion[], repo: string, n: number, f: { path: string; line: number }): OpenQuestion | undefined {
+  const pr = new RegExp(`(^|[^\\w-])${escape(repo.split('/')[1] ?? repo)}#${n}(?!\\d)`, 'i');
+  const cite = new RegExp(`${escape(f.path)}:(\\d+)(?:-(\\d+))?`, 'g');
+  return questions.find((q) => pr.test(q.where) && [...q.body.matchAll(cite)].some((m) => {
+    const from = Number(m[1]);
+    const to = m[2] ? Number(m[2]) : from;
+    return f.line >= from - 3 && f.line <= to + 3;
+  }));
+}
+
 export function buildReview(
   d: Draft,
-  opts: { pending: boolean; attribution: string; files: { filename: string; patch?: string }[]; suggestions?: boolean; ownPr?: boolean },
+  opts: { pending: boolean; attribution: string; files: { filename: string; patch?: string }[]; suggestions?: boolean; ownPr?: boolean; questions?: OpenQuestion[] },
 ): ReviewPayload {
   const problems = d.findings.flatMap((f) => lintFinding(f).map((p) => `${f.path}:${f.line}: ${p}`));
+  for (const f of d.findings) {
+    const q = heldBy(opts.questions ?? [], d.repo, d.number, f);
+    if (q) problems.push(`${f.path}:${f.line}: held by an open question in questions.md ("${q.heading}"); it goes to Sivantha, not the PR`);
+  }
   if (!opts.suggestions) for (const f of d.findings.filter((f) => f.severity === 'suggestion')) problems.push(`${f.path}:${f.line}: suggestions are off for this org; leave them out (they still count in evals)`);
   for (const f of d.findings.filter((f) => f.owner)) problems.push(`${f.path}:${f.line}: owner decision; it goes to questions.md, never the PR`);
   if (d.findings.length === 0) problems.push('no findings; record the head with `sous mark` instead');
