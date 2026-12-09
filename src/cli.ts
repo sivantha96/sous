@@ -523,7 +523,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     if (dropped) logEvent(draft.org, 'dropped', { pr: key, failing: [...failing], duplicates: dropped - failing.size });
     if (keep.length === 0 && failing.size === 0) {
       // Every point is one Sous already made on this PR: the head is reviewed, nothing new to say.
-      state.prs[key] = { ...prev, head: draft.head, reviewedAt: new Date().toISOString() };
+      state.prs[key] = { ...prev, head: draft.head, reviewedAt: new Date().toISOString(), ...(base ? { mergeBase: base } : {}), patchId: pull.head.sha === draft.head ? patchId(files) : undefined };
       saveState(draft.org, state);
       logEvent(draft.org, 'reviewed', { pr: key, head: draft.head, event: 'NONE', findings: [], allDuplicates: dropped });
       print({ pr: key, event: 'NONE', dropped });
@@ -593,10 +593,17 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     if (v.kept.some((k) => !k.ownerDecision)) throw new Error('the verifier kept findings; post them instead of marking');
     const state = loadState(org);
     const key = keyIn(state, prKey(repo, Number(n)));
-    const pull = await get<{ head: { sha: string } }>(await ghFor(loadProfile(org).ghAccount), `repos/${repo}/pulls/${n}`);
+    const gh = await ghFor(loadProfile(org).ghAccount);
+    const pull = await get<{ head: { sha: string }; base: { ref: string } }>(gh, `repos/${repo}/pulls/${n}`);
     if (pull.head.sha !== head) logEvent(org, 'moved', { pr: key, head, now: pull.head.sha, stage: 'mark' });
     assertHead(key, pull.head.sha, head, 'marking');
-    state.prs[key] = { ...(state.prs[key] ?? emptyPr(head)), head, reviewedAt: new Date().toISOString() };
+    // A clean review is as much a review as a posted one: record the patch and merge base as post does,
+    // so a later push that leaves the PR's own patch alone is skipped and one that changes it is incremental.
+    const files = await getAll<{ filename: string; patch?: string }>(gh, `repos/${repo}/pulls/${n}/files?per_page=100`);
+    const base = await get<{ merge_base_commit: { sha: string } }>(gh, `repos/${repo}/compare/${encodeURIComponent(pull.base.ref)}...${head}`)
+      .then((c) => c.merge_base_commit.sha)
+      .catch(() => undefined);
+    state.prs[key] = { ...(state.prs[key] ?? emptyPr(head)), head, reviewedAt: new Date().toISOString(), ...(base ? { mergeBase: base } : {}), patchId: patchId(files) };
     saveState(org, state);
     logEvent(org, 'reviewed', { pr: key, head, event: 'NONE', findings: [], droppedByVerifier: v.dropped.length });
     print({ pr: key, head, event: 'NONE' });

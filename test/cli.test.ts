@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, writeFileSync, mkdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { patchId, pushScope } from '../src/due.ts';
 import { emptyPr } from '../src/state.ts';
 import { cli } from './cli-harness.ts';
 
@@ -187,4 +188,24 @@ test('reply refuses when Sous already has the last word in the thread', () => {
   assert.notEqual(r.code, 0);
   assert.match(r.err, /last word/);
   assert.ok(!r.calls.some((a) => a.includes('POST')));
+});
+
+test('mark records the patch and the merge base, so a later push that leaves the patch alone is skipped', () => {
+  const c = cli();
+  const head = 'b'.repeat(40);
+  withPr(c);
+  const verified = join(c.home, 'verifier.json');
+  writeFileSync(verified, JSON.stringify({ kept: [], dropped: [] }));
+  const files = [{ filename: 'a.ts', patch: '@@ -1 +1 @@\n-x\n+y' }];
+  const r = c.run(['mark', 'o', 'o/r', '1', head, '--verified', verified], {
+    'repos/o/r/pulls/1': { head: { sha: head }, base: { ref: 'main' } },
+    'repos/o/r/pulls/1/files': files,
+    [`repos/o/r/compare/main...${head}`]: { merge_base_commit: { sha: 'c'.repeat(40) } },
+  });
+  assert.equal(r.code, 0, r.err);
+  const seen = JSON.parse(readFileSync(join(c.orgDir, 'state.json'), 'utf8')).prs['o/r#1'];
+  assert.equal(seen.mergeBase, 'c'.repeat(40));
+  assert.equal(seen.patchId, patchId(files));
+  assert.equal(pushScope(seen, { compareStatus: 'diverged', mergeBase: 'd'.repeat(40), patchId: patchId(files) }), 'skip');
+  assert.equal(pushScope(seen, { compareStatus: 'ahead', mergeBase: 'c'.repeat(40), patchId: 'other' }), 'incremental');
 });
