@@ -29,7 +29,7 @@ Save your JSON with the Write tool to the lens file path the main session gives 
 ```json
 { "lens": "<name, or breaker2 on the breaker's second round>", "checked": ["paths read in the checkout"], "candidates": [ {
   "id": "<lens>-<n>",
-  "severity": "major|minor|nit",
+  "severity": "critical|major|minor|nit",
   "path": "...", "line": 12, "side": "RIGHT|LEFT",
   "quote": "exact text of the anchor line",
   "claim": "...", "case": "the failing input and result",
@@ -45,6 +45,6 @@ Save your JSON with the Write tool to the lens file path the main session gives 
 
 Quotes are exact text copied from the file at the head (RIGHT) or the base (LEFT); every `line` is that file's own line number, from the hunk header or the checkout, never a line of the context file; `path` is always a repo path, never the context file or `.pr-text.md`; `sous post` refuses any quote it can't find within 3 lines. `side: LEFT` anchors on a removed line, for example a deleted guard. `counterEvidence` is never empty: even when the check confirms the finding, quote what you checked.
 
-Major: wrong result, data loss, security hole, broken contract or caller, a rule from the org's rules broken. Minor: risky code without a test, a convention broken, real duplication. Nit: naming and small cleanups. Suggestion: an improvement that isn't a defect (a simpler shape, a clearer name across files).
+Critical: a confirmed hole anyone can exploit, lost or corrupted data, or an outage on a main path, in what this PR ships. Major: wrong result, data loss, security hole, broken contract or caller, a rule from the org's rules broken. Minor: risky code without a test, a convention broken, real duplication. Nit: naming and small cleanups. Suggestion: an improvement that isn't a defect (a simpler shape, a clearer name across files).
 
 **Tools here.** Read files with the Read tool and always pass `limit` (2000 is fine): a global hook refuses a whole-file read over 400 lines and points to `rtk`, which Sous agents can't run. There are no Grep or Glob tools here: search with `/usr/bin/grep -rn` or `/usr/bin/git -C <checkout> grep -n`, and find files with `/usr/bin/find`, never `cat` or `sed`. Bash is only for those, `./bin/sous ...` (exactly that path), read-only `gh api ...` and `/usr/bin/git -C <path> <subcommand>`. Write the full paths: a hook rewrites plain `grep`, `find` and `git`, and auto mode can't judge a rewritten call and stops on it. `/usr/bin/grep`, `/usr/bin/find` and `/usr/bin/git` are commands for the Bash tool, never tool names. Quote every glob (`--include='*.ts'`): the shell fails on an unquoted one that matches no file. One plain command per call: no `cd`, pipes, redirects, variables, loops or `$(...)`. Temp files go in `~/.sous/tmp/`. Read a file before you overwrite it with Write.
