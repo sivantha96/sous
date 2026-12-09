@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { meDir, orgDir, readJson, sousHome } from './home.ts';
+import { listOrgs, meDir, orgDir, readJson, sousHome } from './home.ts';
 import { COMMON } from './leak.ts';
 
 /**
@@ -35,10 +35,9 @@ export function orgNames(org: string, home = sousHome()): string[] {
  * (`core`, `api`) can't mark an org: refusing it would block every comment.
  */
 export function otherOrgTerms(org: string, home = sousHome()): string[] {
-  const dir = join(home, 'orgs');
   const own = new Set(orgNames(org, home).map((t) => t.toLowerCase()));
   const terms = new Set<string>();
-  for (const other of existsSync(dir) ? readdirSync(dir) : []) if (other !== org) for (const t of orgNames(other, home)) terms.add(t);
+  for (const other of listOrgs(home)) if (other !== org) for (const t of orgNames(other, home)) terms.add(t);
   return [...terms].filter((t) => t.length >= 4 && !COMMON.has(t.toLowerCase()) && !own.has(t.toLowerCase()));
 }
 
@@ -90,8 +89,7 @@ function markdownFiles(dir: string): string[] {
  * a bullet, so memory search never returns it; a model that copies a whole file copies it too.
  */
 export function ensureCanaries(): number {
-  const orgs = join(sousHome(), 'orgs');
-  const dirs = [meDir(), ...(existsSync(orgs) ? readdirSync(orgs).map((o) => orgDir(o)) : [])];
+  const dirs = [meDir(), ...listOrgs().map((o) => orgDir(o))];
   let added = 0;
   for (const file of dirs.flatMap(markdownFiles)) {
     const text = readFileSync(file, 'utf8');

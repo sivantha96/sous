@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync, appendFileSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync, appendFileSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -13,10 +13,19 @@ export const sousHome = (): string => process.env.SOUS_HOME ?? join(homedir(), '
  */
 export const claudeHome = (env: NodeJS.ProcessEnv = process.env, home = homedir()): string => env.CLAUDE_CONFIG_DIR || join(home, '.claude');
 export const meDir = (): string => join(sousHome(), 'me');
+const ORG_NAME = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
 export const orgDir = (org: string): string => {
-  if (!/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(org)) throw new Error(`not a GitHub org name: ${org}`);
+  if (!ORG_NAME.test(org)) throw new Error(`not a GitHub org name: ${org}`);
   return join(sousHome(), 'orgs', org);
 };
+/** The org folders under <home>/orgs: directories with a GitHub org name. Skips .DS_Store, dotfiles and stray files. */
+export function listOrgs(home = sousHome()): string[] {
+  const dir = join(home, 'orgs');
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && ORG_NAME.test(d.name))
+    .map((d) => d.name);
+}
 
 export function readJson<T>(path: string, fallback: T): T {
   if (!existsSync(path)) return fallback;

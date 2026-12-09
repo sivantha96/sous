@@ -32,8 +32,15 @@ const run = promisify(execFile);
 
 /** Refuses any text bound for GitHub that fails the outbound check (outbound.ts). */
 function guardOutbound(org: string, profile: Profile, key: string, texts: string[]): void {
-  ensureCanaries();
-  const rules = { org, otherOrgTerms: otherOrgTerms(org), linkHosts: profile.linkHosts };
+  let rules: Parameters<typeof checkOutbound>[1];
+  try {
+    ensureCanaries();
+    rules = { org, otherOrgTerms: otherOrgTerms(org), linkHosts: profile.linkHosts };
+  } catch (e) {
+    // A check that cannot run is a failed post the retro must show, not a silent exit 1.
+    logEvent(org, 'post-failed', { pr: key, error: (e as Error).message.slice(0, 300) });
+    throw e;
+  }
   const problems = texts.flatMap((t, i) => checkOutbound(t, rules).map((p) => (texts.length > 1 ? `comment ${i + 1}: ${p}` : p)));
   if (problems.length === 0) return;
   logEvent(org, 'outbound-refused', { pr: key, problems });

@@ -42,3 +42,10 @@ test('only the main session sets the focus', () => {
   assert.equal(checkWrite(focusPath('s1'), 'reflector', home).ok, false);
   assert.equal(checkWrite(focusPath('s1'), 'main', home).ok, true);
 });
+
+test('a stray file in orgs/ is not another org to fence off', () => {
+  writeFileSync(join(home, 'orgs', '.DS_Store'), '');
+  writeFileSync(focusPath('s1'), JSON.stringify({ org: 'acme' }));
+  assert.equal(checkFocus({ tool_name: 'Bash', tool_input: { command: `ls ${join(home, 'orgs', '.DS_Store')}/` }, session_id: 's1' }, home).ok, true);
+  assert.equal(checkFocus({ tool_name: 'Read', tool_input: { file_path: join(home, 'orgs', 'globex', 'x.md') }, session_id: 's1' }, home).ok, false, 'real orgs stay fenced');
+});

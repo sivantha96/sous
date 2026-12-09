@@ -42,3 +42,12 @@ test('no tracked file holds a home folder path', async () => {
   const found = files.flatMap((f) => findLeaks(readFileSync(join(root, f), 'utf8'), []).map((l) => `${f}:${l.line}`));
   assert.deepEqual(found, []);
 });
+
+test('a stray file in orgs/ does not join the denylist', () => {
+  const home = mkdtempSync(join(tmpdir(), 'sous-'));
+  mkdirSync(join(home, 'orgs', 'acme'), { recursive: true });
+  writeFileSync(join(home, 'orgs', '.DS_Store'), '');
+  const list = buildDenylist(home);
+  assert.ok(list.includes('acme'));
+  assert.ok(!list.includes('.DS_Store') && !list.includes('DS_Store'));
+});

@@ -51,3 +51,18 @@ test('a URL quoted in code is text, not a link; the canary in code is still refu
   assert.equal(checkOutbound('`sous-canary-0123456789abcdef`', rules).length, 1);
   assert.equal(checkOutbound('`globex`', rules).length, 1);
 });
+
+test('a stray file in orgs/ is not an org', () => {
+  const home = mkdtempSync(join(tmpdir(), 'sous-'));
+  process.env.SOUS_HOME = home;
+  mkdirSync(join(home, 'orgs', 'acme', 'rules'), { recursive: true });
+  mkdirSync(join(home, 'orgs', 'globex'), { recursive: true });
+  writeFileSync(join(home, 'orgs', '.DS_Store'), '');
+  writeFileSync(join(home, 'orgs', 'acme', 'rules', 'seed.md'), '- [scope: all] a rule\n');
+  try {
+    assert.equal(ensureCanaries(), 1, 'threw `not a GitHub org name: .DS_Store` before');
+    assert.ok(!otherOrgTerms('acme', home).some((t) => /DS_Store/.test(t)));
+  } finally {
+    delete process.env.SOUS_HOME;
+  }
+});
