@@ -1,6 +1,5 @@
-import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { readJson, sousHome } from './home.ts';
+import { listOrgs, readJson, sousHome } from './home.ts';
 
 // Repo names that are also everyday words or tools Sous integrates with; flagging them would block every PR.
 export const COMMON = new Set(['.github', 'coderabbit', 'global', 'core', 'shared', 'docs', 'common', 'utils', 'config', 'tools', 'infra', 'scripts', 'tests', 'test', 'apps', 'site', 'website', 'mobile', 'backend', 'frontend', 'github', 'api', 'web', 'app']);
@@ -12,7 +11,7 @@ export const COMMON = new Set(['.github', 'coderabbit', 'global', 'core', 'share
 export function buildDenylist(home = sousHome()): string[] {
   const terms = new Set<string>();
   const orgsDir = join(home, 'orgs');
-  const orgs = existsSync(orgsDir) ? readdirSync(orgsDir) : [];
+  const orgs = listOrgs(home);
   for (const org of orgs) {
     terms.add(org);
     for (const part of org.split('-')) terms.add(part);

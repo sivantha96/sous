@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { focusPath, sousHome } from './home.ts';
+import { focusPath, listOrgs, sousHome } from './home.ts';
 import { parseCommandLine, validateStage } from './vendor/shell-policy.ts';
 
 /**
@@ -234,8 +234,7 @@ export function checkFocus(input: HookInput, home = sousHome()): Verdict {
     return { ok: true };
   }
   if (!focus) return { ok: true };
-  const orgsDir = join(home, 'orgs');
-  const others = (existsSync(orgsDir) ? readdirSync(orgsDir) : []).filter((o) => o !== focus);
+  const others = listOrgs(home).filter((o) => o !== focus);
   const { command, file_path, notebook_path, path, pattern, glob } = input.tool_input;
   const text = [command, file_path, notebook_path, path, pattern, glob].filter(Boolean).join('\n').replace(/~\//g, `${homedir()}/`);
   for (const other of others) {
