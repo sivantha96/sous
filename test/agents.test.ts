@@ -59,3 +59,11 @@ test('lenses get file lines and repo paths, not context-file copies', () => {
   assert.match(body('lens.md'), /never the context file/);
   assert.match(body('verifier.md'), /never a file in `~\/\.sous\/`/);
 });
+
+test('a lens always writes its JSON file, and review offers it no inline fallback', () => {
+  const lens = readFileSync(new URL('lens.md', dir), 'utf8');
+  assert.match(lens, /even with no candidates/);
+  assert.match(lens, /not a report/);
+  const review = readFileSync(new URL('../.claude/commands/review.md', import.meta.url), 'utf8');
+  assert.match(review, /Never offer the lens a fallback/);
+});
