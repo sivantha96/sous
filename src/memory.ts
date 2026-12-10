@@ -9,7 +9,8 @@ import { findLeaks } from './leak.ts';
  *
  * Trust: a bullet under `candidates/`, or one marked `(trust: teammate)`, is a candidate: it came
  * from a reply or an inference nobody confirmed. It ranks below the lead's rules at equal score
- * and never overrides one; a lens may cite it but not post a major on it alone.
+ * and never overrides one; a lens may cite it but not post a major on it alone. The folder decides
+ * first. A marker other than `candidate` or `teammate` (`lead`, `owner`) does not demote a bullet.
  */
 export type Trust = 'lead' | 'candidate';
 export interface Cite {
@@ -54,7 +55,7 @@ export function parseBullets(file: string, content: string): Bullet[] {
     const text = raw.replace(SCOPE, '').replace(CITE, '').replace(SOURCE, '').replace(TRUST, '').replace(/^- /, '').trim();
     const source = SOURCE.exec(raw)?.[1];
     const marked = TRUST.exec(raw)?.[1];
-    const trust: Trust = marked ? (marked === 'lead' ? 'lead' : 'candidate') : /(^|\/)candidates\//.test(file) ? 'candidate' : 'lead';
+    const trust: Trust = /(^|\/)candidates\//.test(file) || marked === 'candidate' || marked === 'teammate' ? 'candidate' : 'lead';
     return [{ file, line: i + 1, scope, text, ...(source ? { source } : {}), cites, trust, raw }];
   });
 }

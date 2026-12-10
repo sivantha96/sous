@@ -25,6 +25,7 @@ import { checkScores, cycleTimes, qualityAverages, retro, runSummary, unscored }
 import { createHash } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { diffTerms, factState, generalOnly, parseBullets, pinBullet, scopeMatches, searchMemory, type Bullet, type Cite } from './memory.ts';
+import { gapSeconds, sleepGaps } from './usage.ts';
 import { AI_CONFIG, CONVENTION_FILES, isNoise, sparsePatterns } from './noise.ts';
 import { askByHand, askedByHand, askedYou, emptyPr, keyIn, loadState, logEvent, prKey, readEvents, repoArg, releaseLock, releasePrLock, saveState, takeLock, takePrLock, watchedOrg, type LoggedEvent } from './state.ts';
 
@@ -1121,19 +1122,22 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const since = values.since ?? (values.org ? readEvents(values.org).filter((e) => e.type === 'usage' && e.session === session).at(-1)?.at : undefined);
     const floor = since ? Date.parse(since) : undefined;
     const byAgent: Record<string, Record<string, Usage>> = { main: usageByModel(mainLog, floor) };
-    // Wall time: the main session's span is the run's; a type's is the sum of its subagents' spans.
-    const seconds: Record<string, number> = { main: spanSeconds(mainLog, floor) };
     const subDir = join(projects, session, 'subagents');
-    for (const f of subagentLogs(subDir)) {
+    const subLogs = subagentLogs(subDir).map((f) => ({ f, log: readFileSync(f, 'utf8') }));
+    // Time with every transcript idle is the machine asleep: it is left out of every span and reported apart.
+    const gaps = sleepGaps([mainLog, ...subLogs.map((s) => s.log)], floor);
+    const slept = gapSeconds(gaps);
+    // Wall time: the main session's span is the run's; a type's is the sum of its subagents' spans.
+    const seconds: Record<string, number> = { main: spanSeconds(mainLog, floor, gaps) };
+    for (const { f, log } of subLogs) {
       const meta = readJson<{ agentType?: string }>(f.replace(/\.jsonl$/, '.meta.json'), {});
       const type = meta.agentType ?? 'unknown';
-      const log = readFileSync(f, 'utf8');
       byAgent[type] = mergeUsage(byAgent[type] ?? {}, usageByModel(log, floor));
-      seconds[type] = (seconds[type] ?? 0) + spanSeconds(log, floor);
+      seconds[type] = (seconds[type] ?? 0) + spanSeconds(log, floor, gaps);
     }
     const totals = Object.values(byAgent).reduce((t, u) => mergeUsage(t, u), {} as Record<string, Usage>);
-    if (values.org) logEvent(values.org, 'usage', { session, label: values.label ?? '', byAgent, totals, seconds, ...(since ? { since } : {}) });
-    print({ session, byAgent, totals, seconds });
+    if (values.org) logEvent(values.org, 'usage', { session, label: values.label ?? '', byAgent, totals, seconds, ...(slept ? { slept } : {}), ...(since ? { since } : {}) });
+    print({ session, byAgent, totals, seconds, ...(slept ? { slept } : {}) });
     return 0;
   },
 

@@ -69,3 +69,14 @@ test('a fact missing on main but present at its pinned commit is a branch fact',
   const { factState } = await import('../src/memory.ts');
   assert.equal(factState({ path: 'x', sha: 'abc' }, 'branch'), 'branch');
 });
+
+test('only the candidates folder and the two documented weak markers demote a bullet; an unknown marker never does', () => {
+  const trust = (file: string, line: string) => parseBullets(file, line)[0]!.trust;
+  assert.equal(trust('rules/x.md', '- a rule (trust: owner)'), 'lead');
+  assert.equal(trust('rules/x.md', '- a rule (trust: lead)'), 'lead');
+  assert.equal(trust('rules/x.md', '- a fact (trust: teammate)'), 'candidate');
+  assert.equal(trust('rules/x.md', '- a fact (trust: candidate)'), 'candidate');
+  assert.equal(trust('candidates/x.md', '- a lesson (trust: owner)'), 'candidate');
+  assert.equal(trust('candidates/x.md', '- a lesson (trust: lead)'), 'candidate');
+  assert.equal(trust('rules/x.md', '- plain'), 'lead');
+});

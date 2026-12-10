@@ -74,10 +74,9 @@ export function subagentLogs(subDir: string): string[] {
   return [subDir, ...runs].flatMap((d) => readdirSync(d).filter((f) => f.endsWith('.jsonl')).map((f) => join(d, f)));
 }
 
-/** Seconds from a transcript's first to last timestamped line: how long that agent ran. */
-export function spanSeconds(jsonl: string, since?: number): number {
-  let first = Infinity;
-  let last = -Infinity;
+/** Every timestamp in a transcript, in file order, from `since` on. */
+function stamps(jsonl: string, since?: number): number[] {
+  const out: number[] = [];
   for (const line of jsonl.split('\n')) {
     let t: number;
     try {
@@ -85,9 +84,38 @@ export function spanSeconds(jsonl: string, since?: number): number {
     } catch {
       continue;
     }
-    if (Number.isNaN(t) || (since !== undefined && t < since)) continue;
-    first = Math.min(first, t);
-    last = Math.max(last, t);
+    if (!Number.isNaN(t) && (since === undefined || t >= since)) out.push(t);
   }
-  return last > first ? Math.round((last - first) / 1000) : 0;
+  return out;
+}
+
+/**
+ * Longer than any one step of a run: a Bash call is cut off at 10 minutes, and a model reply takes far
+ * less. So when no transcript of the session, the main one or any subagent's, gains a line for this
+ * long, nothing was running: the machine slept (a laptop with the lid shut), and that time is no cost.
+ */
+export const SLEEP_GAP_MS = 12 * 60_000;
+
+/** The stretches in which every transcript given was idle for over `gapMs`, as [from, to] in epoch ms. */
+export function sleepGaps(logs: string[], since?: number, gapMs = SLEEP_GAP_MS): [number, number][] {
+  const all = logs.flatMap((l) => stamps(l, since)).sort((a, b) => a - b);
+  const gaps: [number, number][] = [];
+  for (let i = 1; i < all.length; i++) if (all[i]! - all[i - 1]! > gapMs) gaps.push([all[i - 1]!, all[i]!]);
+  return gaps;
+}
+
+/** Seconds a list of gaps covers in all. */
+export const gapSeconds = (gaps: [number, number][]): number => Math.round(gaps.reduce((s, [a, b]) => s + (b - a), 0) / 1000);
+
+/**
+ * Seconds from a transcript's first to last timestamped line: how long that agent ran. `slept` is
+ * the session's sleep gaps; the part of each inside this transcript's span is left out.
+ */
+export function spanSeconds(jsonl: string, since?: number, slept: [number, number][] = []): number {
+  const ts = stamps(jsonl, since);
+  const first = Math.min(...ts);
+  const last = Math.max(...ts);
+  if (!(last > first)) return 0;
+  const asleep = slept.reduce((s, [a, b]) => s + Math.max(0, Math.min(b, last) - Math.max(a, first)), 0);
+  return Math.round((last - first - asleep) / 1000);
 }

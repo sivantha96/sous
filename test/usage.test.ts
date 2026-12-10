@@ -42,3 +42,23 @@ test('transcripts sit under the config dir, one folder per working directory', a
   const { projectsDir } = await import('../src/usage.ts');
   assert.equal(projectsDir('/h/me/sous', '/h/me/.claude-work'), '/h/me/.claude-work/projects/-h-me-sous');
 });
+
+test('time with every transcript idle is sleep: it is left out of each span it falls inside, and a busy subagent means no sleep', async () => {
+  const { gapSeconds, sleepGaps, spanSeconds } = await import('../src/usage.ts');
+  const at = (min: number) => JSON.stringify({ timestamp: new Date(Date.UTC(2026, 11, 1, 10, min)).toISOString() });
+  const main = [at(0), at(5), at(125), at(130)].join('\n');
+  const before = [at(1), at(4)].join('\n');
+  const across = [at(3), at(126)].join('\n');
+  const gaps = sleepGaps([main, before, across]);
+  assert.equal(gapSeconds(gaps), 120 * 60);
+  assert.equal(spanSeconds(main, undefined, gaps), 10 * 60);
+  assert.equal(spanSeconds(before, undefined, gaps), 3 * 60, 'a span the sleep is outside of keeps its length');
+  assert.equal(spanSeconds(across, undefined, gaps), 3 * 60);
+  assert.equal(spanSeconds(main), 130 * 60);
+  // A subagent working through the main session's wait: nothing slept.
+  const busy = Array.from({ length: 13 }, (_, i) => at(5 + i * 10)).join('\n');
+  assert.deepEqual(sleepGaps([main, busy]), []);
+  // A step of 12 minutes is a long command, not sleep.
+  assert.deepEqual(sleepGaps([[at(0), at(12)].join('\n')]), []);
+  assert.equal(gapSeconds(sleepGaps([[at(0), at(13)].join('\n')])), 13 * 60);
+});

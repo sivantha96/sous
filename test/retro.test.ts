@@ -21,13 +21,13 @@ test('the retro covers only this run, lists its problems and compares its cost w
   const r = retro(events, '2026-11-05T00:00:00Z');
   assert.deepEqual(r.reviews, [{ pr: 'o/r#2', event: 'COMMENT', findings: 2 }, { pr: 'o/r#3', event: 'ADOPTED', findings: 4 }]);
   assert.deepEqual(r.problems.map((e) => e.type), ['outbound-refused']);
-  assert.deepEqual(r.cost, { paidTokens: 500, cacheReadTokens: 5, seconds: 240, byAgent: { lens: { paidTokens: 500, seconds: 120 }, main: { paidTokens: 0, seconds: 240 } } });
-  assert.deepEqual(r.recent, { runs: 2, medianPaidTokens: 200, medianSeconds: 120 });
+  assert.deepEqual(r.cost, { paidTokens: 500, cacheReadTokens: 5, seconds: 240, reviews: 2, paidTokensPerReview: 250, byAgent: { lens: { paidTokens: 500, seconds: 120 }, main: { paidTokens: 0, seconds: 240 } } });
+  assert.deepEqual(r.recent, { runs: 2, medianPaidTokens: 200, medianSeconds: 120, medianPaidTokensPerReview: null, medianSecondsPerReview: null });
 });
 
 test('a run that logged no usage says so instead of reporting zero', () => {
   assert.equal(retro([], '2026-11-05T00:00:00Z').cost, null);
-  assert.deepEqual(retro([], '2026-11-05T00:00:00Z').recent, { runs: 0, medianPaidTokens: null, medianSeconds: null });
+  assert.deepEqual(retro([], '2026-11-05T00:00:00Z').recent, { runs: 0, medianPaidTokens: null, medianSeconds: null, medianPaidTokensPerReview: null, medianSecondsPerReview: null });
 });
 
 test('the run summary has one linked row per PR with its comments, replies and resolved threads', () => {
@@ -107,4 +107,23 @@ test('skips that are policy and rebase skips are not problems; a skip on an erro
     { at: '2026-11-05T00:00:03Z', type: 'rebase-skip', pr: 'o/r#3' },
   ];
   assert.deepEqual(retro(events, '2026-11-05T00:00:00Z').problems.map((e) => e.pr), ['o/r#2']);
+});
+
+test('cost is compared per review: a run with no review is left out of the per-review median', () => {
+  const reviewed = (at: string): LoggedEvent => ({ at, type: 'reviewed', pr: 'o/r#1', event: 'COMMENT', findings: [] });
+  const events: LoggedEvent[] = [
+    reviewed('2026-11-01T00:00:00Z'),
+    usage('2026-11-01T00:10:00Z', 600_000, 600),
+    usage('2026-11-02T00:10:00Z', 100_000, 60),
+    reviewed('2026-11-03T00:00:00Z'),
+    { at: '2026-11-03T00:01:00Z', type: 'adopted', pr: 'o/r#2', comments: 1 },
+    usage('2026-11-03T00:10:00Z', 1_600_000, 2000),
+    reviewed('2026-11-05T00:01:00Z'),
+    reviewed('2026-11-05T00:02:00Z'),
+    reviewed('2026-11-05T00:03:00Z'),
+    { ...usage('2026-11-05T00:10:00Z', 2_400_000, 3000), slept: 5400 },
+  ];
+  const r = retro(events, '2026-11-05T00:00:00Z');
+  assert.deepEqual(r.recent, { runs: 3, medianPaidTokens: 600_000, medianSeconds: 600, medianPaidTokensPerReview: 700_000, medianSecondsPerReview: 800 });
+  assert.deepEqual([r.cost!.reviews, r.cost!.paidTokensPerReview, r.cost!.seconds, r.cost!.sleptSeconds], [3, 800_000, 3000, 5400]);
 });
