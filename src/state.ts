@@ -187,6 +187,30 @@ export function releasePrLock(org: string, key: string, session: string): boolea
   return true;
 }
 
+const live = (held: { session?: string; at?: string } | null, now: Date): held is { session: string; at: string } => !!held?.session && !!held.at && now.getTime() - Date.parse(held.at) < LOCK_MINUTES * 60_000;
+
+/** The session that holds a PR's lock now, or null when it is free or its holder's lock has expired. */
+export function prLockHolder(org: string, key: string, now = new Date()): string | null {
+  const held = readJson<{ session?: string; at?: string } | null>(prLockPath(org, key), null);
+  return live(held, now) ? held.session : null;
+}
+
+/**
+ * A working session says it is still alive: the org's run lock and the PR's lock get a new time when
+ * `session` holds them. A long review never passes LOCK_MINUTES without a head check, so its locks
+ * stay its own, while a session that died stops refreshing and is still taken over. Another
+ * session's lock is never changed.
+ */
+export function touchLocks(org: string, key: string | null, session: string, now = new Date()): { run: boolean; pr: boolean } {
+  const touch = (path: string): boolean => {
+    const held = readJson<{ session?: string; at?: string } | null>(path, null);
+    if (held?.session !== session) return false;
+    writeJson(path, { ...held, at: now.toISOString() });
+    return true;
+  };
+  return { run: touch(lockPath(org)), pr: key ? touch(prLockPath(org, key)) : false };
+}
+
 /**
  * PRs Sivantha asked Sous to review by hand (`/review <link>`). `sous post` only posts where Sous
  * was asked, and a hand review counts. Only the main session can add one: no subagent may run `sous ask`.

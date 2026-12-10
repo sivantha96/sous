@@ -6,20 +6,32 @@ const run = promisify(execFile);
 /** Runs `gh` with the given args and optional stdin; returns stdout. Tests pass a fake. */
 export type Gh = (args: string[], stdin?: string) => Promise<string>;
 
-/** A gh runner bound to one account's token, so each org can use its own login. */
-export async function ghFor(account: string): Promise<Gh> {
-  const { stdout } = await run('gh', ['auth', 'token', '--user', account]);
-  const env = { ...process.env, GH_TOKEN: stdout.trim() };
-  return withRetry((args, stdin) =>
+/** A call with no reply after this long is killed: one stalled connection must never hang a whole command. */
+export const GH_TIMEOUT_MS = 120_000;
+
+/**
+ * One `gh` call with a time limit. A call killed at the limit fails with `i/o timeout`, the wording
+ * `withRetry` already retries for a read; a write is not retried, as before.
+ */
+export function ghRunner(env: NodeJS.ProcessEnv, timeoutMs = GH_TIMEOUT_MS, bin = 'gh'): Gh {
+  return (args, stdin) =>
     new Promise((resolve, reject) => {
-      const child = execFile('gh', args, { env, maxBuffer: 64 * 1024 * 1024 }, (err, out, errOut) =>
-        err ? reject(new Error(`gh ${args.slice(0, 3).join(' ')}: ${errOut || err.message}`)) : resolve(out),
-      );
+      const child = execFile(bin, args, { env, maxBuffer: 64 * 1024 * 1024, timeout: timeoutMs, killSignal: 'SIGKILL' }, (err, out, errOut) => {
+        if (!err) return resolve(out);
+        const what = err.killed ? `i/o timeout (no reply in ${timeoutMs / 1000} s)` : errOut || err.message;
+        reject(new Error(`gh ${args.slice(0, 3).join(' ')}: ${what}`));
+      });
       if (stdin !== undefined) child.stdin?.end(stdin);
-    }));
+    });
 }
 
-const NETWORK = /i\/o timeout|connection reset|TLS handshake timeout|no such host|connection refused|HTTP 50[234]\b/i;
+/** A gh runner bound to one account's token, so each org can use its own login. */
+export async function ghFor(account: string): Promise<Gh> {
+  const { stdout } = await run('gh', ['auth', 'token', '--user', account], { timeout: GH_TIMEOUT_MS, killSignal: 'SIGKILL' });
+  return withRetry(ghRunner({ ...process.env, GH_TOKEN: stdout.trim() }));
+}
+
+const NETWORK = /i\/o timeout|connection reset|TLS handshake timeout|no such host|connection refused|can't assign requested address|operation timed out|error connecting to|HTTP 50[234]\b/i;
 
 /**
  * Retries a read that failed on the network or with a GitHub 502, 503 or 504, twice, after a pause: a scheduled run can start before

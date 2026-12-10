@@ -37,3 +37,35 @@ test('a read that hits a network timeout is retried; a write or another error is
   await assert.rejects(withRetry(notFound, [0])(['api', 'x']), /404/);
   assert.equal(notFound.calls, 1);
 });
+
+test('a dropped local socket, a timed-out read and a failed connect are retried for a read, never for a write', async () => {
+  for (const message of ["read tcp 1.2.3.4:5->6.7.8.9:443: read: can't assign requested address", 'read: operation timed out', 'error connecting to api.github.com']) {
+    assert.equal(await withRetry(flaky(1, message), [0, 0])(['api', 'x']), 'ok');
+    const write = flaky(1, message);
+    await assert.rejects(withRetry(write, [0])(['api', '-X', 'POST', 'x']));
+    assert.equal(write.calls, 1);
+  }
+});
+
+test('a gh call with no reply is killed at the time limit and fails as an i/o timeout, which a read retries', async () => {
+  const { ghRunner } = await import('../src/gh.ts');
+  const { chmodSync, mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'sous-gh-'));
+  const stalled = join(dir, 'stalled');
+  writeFileSync(stalled, '#!/bin/sh\nsleep 30\n');
+  chmodSync(stalled, 0o755);
+  const started = Date.now();
+  await assert.rejects(ghRunner(process.env, 100, stalled)(['api', 'repos/o/r/pulls/1']), /^Error: gh api repos\/o\/r\/pulls\/1: i\/o timeout \(no reply in 0\.1 s\)$/);
+  assert.ok(Date.now() - started < 5000);
+  const quick = join(dir, 'quick');
+  writeFileSync(quick, '#!/bin/sh\necho ok\n');
+  chmodSync(quick, 0o755);
+  assert.equal(await ghRunner(process.env, 5000, quick)(['api', 'x']), 'ok\n');
+  const timedOut = flaky(1, 'gh api x: i/o timeout (no reply in 120 s)');
+  assert.equal(await withRetry(timedOut, [0])(['api', 'x']), 'ok');
+  const write = flaky(1, 'gh api -X POST: i/o timeout (no reply in 120 s)');
+  await assert.rejects(withRetry(write, [0])(['api', '-X', 'POST', 'x']));
+  assert.equal(write.calls, 1);
+});
