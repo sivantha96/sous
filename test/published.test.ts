@@ -13,7 +13,7 @@ test('credential shapes are redacted and refused by the lint', () => {
 
 test('images become links and @mentions are put in code, outside code spans', () => {
   assert.equal(cleanForPublishing('![x](https://t.example/p.png)'), '[image: x](https://t.example/p.png)');
-  assert.equal(cleanForPublishing('ask @octocat or @dinetap/reviewers'), 'ask `@octocat` or `@dinetap/reviewers`');
+  assert.equal(cleanForPublishing('ask @octocat or @acme/reviewers'), 'ask `@octocat` or `@acme/reviewers`');
   assert.equal(cleanForPublishing('mail a@b.com and `@types/node`'), 'mail a@b.com and `@types/node`');
 });
 
