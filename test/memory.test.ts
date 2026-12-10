@@ -35,8 +35,8 @@ test('the limit never cuts a bullet scoped to the changed paths, only `all` and 
 });
 
 test('diff terms: exports, env vars, endpoints, packages, basenames', () => {
-  const t = diffTerms([{ filename: 'src/money/charge.ts', patch: "@@ -1 +1 @@\n+export function chargeCard() {}\n+const k = process.env.STRIPE_API_KEY\n+fetch('/v1/orders/{id}')\n+import x from '@dinetap/flags'" }]);
-  for (const x of ['charge', 'chargeCard', 'STRIPE_API_KEY', '/v1/orders/{id}', '@dinetap/flags']) assert.ok(t.includes(x), x);
+  const t = diffTerms([{ filename: 'src/money/charge.ts', patch: "@@ -1 +1 @@\n+export function chargeCard() {}\n+const k = process.env.STRIPE_API_KEY\n+fetch('/v1/orders/{id}')\n+import x from '@acme/flags'" }]);
+  for (const x of ['charge', 'chargeCard', 'STRIPE_API_KEY', '/v1/orders/{id}', '@acme/flags']) assert.ok(t.includes(x), x);
 });
 
 test('fact state and pinning', () => {
