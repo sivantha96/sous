@@ -5,7 +5,7 @@ import { gate, type CodeRabbitSignal } from '../src/gate.ts';
 const t0 = new Date('2026-11-04T10:00:00Z');
 const at = (min: number) => new Date(t0.getTime() + min * 60_000);
 const run = (signal: CodeRabbitSignal, opts: { pushedMin?: number; runMin?: number; nowMin: number; enabled?: boolean }) =>
-  gate({ enabled: opts.enabled ?? true, signal, pushedAt: at(opts.pushedMin ?? 0), runStartedAt: at(opts.runMin ?? opts.nowMin), now: at(opts.nowMin) });
+  gate({ enabled: opts.enabled ?? true, signal, pushedAt: at(opts.pushedMin ?? -20), runStartedAt: at(opts.runMin ?? opts.nowMin), now: at(opts.nowMin) });
 
 const reviewing: CodeRabbitSignal = { check: { status: 'in_progress', conclusion: null }, rateLimited: false };
 const none: CodeRabbitSignal = { check: null, rateLimited: false };
@@ -31,8 +31,8 @@ test('rate limited (completed neutral): review with a note', () => {
 });
 
 test('never started: wait inside the 30-minute grace, then review with a note', () => {
-  assert.equal(run(none, { nowMin: 10 }).action, 'wait');
-  const r = run(none, { nowMin: 31 });
+  assert.equal(run(none, { pushedMin: 0, nowMin: 20 }).action, 'wait');
+  const r = run(none, { pushedMin: 0, nowMin: 31 });
   assert.equal(r.action, 'review');
   assert.match((r as { note: string }).note, /did not run/);
 });
@@ -43,7 +43,7 @@ test('the gate follows a push during the wait and gates the new head', async () 
   const checksRead: string[] = [];
   const gh = async (args: string[]): Promise<string> => {
     const path = args.find((x) => x.startsWith('repos/')) ?? '';
-    if (/^repos\/o\/r\/commits\/\w+$/.test(path)) return JSON.stringify({ commit: { committer: { date: new Date().toISOString() } } });
+    if (/^repos\/o\/r\/commits\/\w+$/.test(path)) return JSON.stringify({ commit: { committer: { date: new Date(Date.now() - 3_600_000).toISOString() } } });
     if (path === 'repos/o/r/pulls/1') return JSON.stringify({ head: { sha: heads.length > 1 ? heads.shift() : heads[0] } });
     const check = /^repos\/o\/r\/commits\/(\w+)\/check-runs/.exec(path);
     if (check) {
@@ -58,4 +58,12 @@ test('the gate follows a push during the wait and gates the new head', async () 
   assert.equal(r.head, 'b');
   assert.equal(r.action, 'review');
   assert.deepEqual(checksRead, ['a', 'b']);
+});
+
+test('a head pushed under 15 minutes ago waits to settle, with or without CodeRabbit, then defers', () => {
+  const done: CodeRabbitSignal = { check: { status: 'completed', conclusion: 'success' }, rateLimited: false };
+  assert.equal(run(done, { pushedMin: 0, nowMin: 6 }).action, 'wait');
+  assert.equal(run(none, { pushedMin: 0, nowMin: 6, enabled: false }).action, 'wait');
+  assert.deepEqual(run(none, { pushedMin: 0, nowMin: 16, enabled: false }), { action: 'review' });
+  assert.deepEqual(run(done, { pushedMin: 10, runMin: 0, nowMin: 14 }), { action: 'defer', reason: 'the author pushed under 15 minutes ago' });
 });

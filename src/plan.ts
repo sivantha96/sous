@@ -6,6 +6,8 @@ export interface PlanFile {
   filename: string;
   additions: number;
   deletions: number;
+  /** GitHub's file status; `removed` is a whole-file deletion. */
+  status?: string;
 }
 
 export interface Plan {
@@ -17,7 +19,16 @@ export interface Plan {
   testingNotes: boolean;
   /** Files ordered most important first, for large PRs. */
   order: string[];
+  /** Files past the first MAX_FILES of `order`: not read this run. */
+  capped: string[];
+  /** Over MAX_REVIEW_LINES changed lines outside tests: too large for a useful review. */
+  tooLarge: boolean;
 }
+
+/** How many files one review reads, in `order`. */
+export const MAX_FILES = 40;
+/** Changed lines outside tests past which a review is skipped; a guess, the largest PR reviewed in full was far smaller. */
+export const MAX_REVIEW_LINES = 20_000;
 
 /** Matched on whole path segments, never substrings: `token` must not match `tokenizer`. */
 const TRIGGERS: { name: string; segments: RegExp; lenses: string[]; weight: number }[] = [
@@ -51,11 +62,12 @@ const words = (path: string): string[] => {
   return [...segments, ...(segments.at(-1) ?? '').split(/[.\-_]/).filter(Boolean)];
 };
 
-export function plan(files: PlanFile[], opts: { stacked: boolean; orgRules: boolean; body?: string }): Plan {
+export function plan(files: PlanFile[], opts: { stacked: boolean; orgRules: boolean; body?: string; carried?: string[] }): Plan {
   const drivers = new Set<string>();
   const lenses = new Set(ALWAYS);
   let risk = 0;
   const weightOf = new Map<string, number>();
+  const carried = new Set(opts.carried ?? []);
   for (const f of files) {
     const segments = words(f.filename);
     let w = 0;
@@ -68,7 +80,10 @@ export function plan(files: PlanFile[], opts: { stacked: boolean; orgRules: bool
       }
     }
     // Code before its tests, then by risk weight, then by size.
-    weightOf.set(f.filename, (isTest(f.filename) ? 0 : 1_000_000) + w * 1000 + Math.min(999, f.additions + f.deletions));
+    // A file carried over from an earlier run's cap comes after this run's own files. A whole-file deletion can't
+    // take a comment and runs nowhere, so it ranks after every file that still exists, tests included.
+    const tier = f.status === 'removed' ? -20_000_000 : carried.has(f.filename) ? -10_000_000 : 0;
+    weightOf.set(f.filename, tier + (isTest(f.filename) ? 0 : 1_000_000) + w * 1000 + Math.min(999, f.additions + f.deletions));
   }
   const changed = files.reduce((n, f) => n + f.additions + f.deletions, 0);
   const sizeRisk = Math.min(30, Math.round(changed / 50));
@@ -95,13 +110,18 @@ export function plan(files: PlanFile[], opts: { stacked: boolean; orgRules: bool
   const changesCode = files.some((f) => !isTest(f.filename) && !/\.(md|mdx|txt)$/i.test(f.filename));
   const testingNotes = !changesCode || hasTestingNotes(opts.body ?? '');
   if (!testingNotes) drivers.add('no testing notes in the PR description');
+  const order = [...files].sort((a, b) => (weightOf.get(b.filename) ?? 0) - (weightOf.get(a.filename) ?? 0)).map((f) => f.filename);
+  // Thousands of lines of new tests are still reviewable; a vendor sync or generated tree is not.
+  const codeChanged = files.filter((f) => !isTest(f.filename)).reduce((n, f) => n + f.additions + f.deletions, 0);
   return {
     risk,
     drivers: [...drivers],
     lenses: [...lenses],
     missedPass: risk >= 40,
     testingNotes,
-    order: [...files].sort((a, b) => (weightOf.get(b.filename) ?? 0) - (weightOf.get(a.filename) ?? 0)).map((f) => f.filename),
+    order,
+    capped: order.slice(MAX_FILES),
+    tooLarge: codeChanged > MAX_REVIEW_LINES,
   };
 }
 

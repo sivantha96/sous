@@ -9,7 +9,7 @@ import { CODEOWNERS_PATHS, parseCodeowners, unownedChanges } from './owners.ts';
 import { findSkill } from './skills.ts';
 import { changedPatches, conventionsFor, fetchArgs, generatedGlobs, prefetchBase } from './checkout.ts';
 import { helpFor } from './help.ts';
-import { findDue, patchId } from './due.ts';
+import { findDue, patchId, takeOrder } from './due.ts';
 import { pollGate } from './gate.ts';
 import { get, getAll, ghFor, send, whoami } from './gh.ts';
 import { appendLine, focusPath, meDir, orgDir, readJson, sousHome, writeJson } from './home.ts';
@@ -20,13 +20,14 @@ import { commitAt, gateFails, lensRecall, meanTotals, parseAiReview, scoreCase, 
 import { assertOwnThread, reviewThreads, sousHasLastWord, threadIdFor, type PrComment } from './threads.ts';
 import { lintText } from './voice-lint.ts';
 import { codeLinks, plan } from './plan.ts';
+import { carriedFor, recordCapped } from './unreviewed.ts';
 import { mergeUsage, projectsDir, spanSeconds, subagentLogs, usageByModel, type Usage } from './usage.ts';
 import { checkScores, cycleTimes, qualityAverages, retro, runSummary, unscored } from './retro.ts';
 import { createHash } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { diffTerms, factState, generalOnly, parseBullets, pinBullet, scopeMatches, searchMemory, type Bullet, type Cite } from './memory.ts';
 import { AI_CONFIG, CONVENTION_FILES, isNoise, sparsePatterns } from './noise.ts';
-import { askByHand, askedByHand, askedYou, emptyPr, keyIn, loadState, logEvent, prKey, readEvents, repoArg, releaseLock, releasePrLock, saveState, takeLock, takePrLock, watchedOrg, type LoggedEvent } from './state.ts';
+import { askByHand, askedByHand, askedEver, askedYou, emptyPr, keyIn, loadState, logEvent, prKey, readEvents, repoArg, releaseLock, releasePrLock, saveState, takeLock, takePrLock, watchedOrg, type LoggedEvent } from './state.ts';
 
 const run = promisify(execFile);
 
@@ -162,10 +163,12 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
   async due(args) {
     const { values } = parseArgs({ args, options: { org: { type: 'string' }, lock: { type: 'string' } } });
     const config = loadConfig();
-    if (values.org && !config.orgs.includes(values.org)) throw new Error(`${values.org} is not a watched org; run \`sous org add ${values.org}\``);
+    // GitHub org names ignore case; the lock, state and events use config's spelling.
+    const only = values.org ? watchedOrg(config.orgs, values.org) : undefined;
+    if (values.org && !only) throw new Error(`${values.org} is not a watched org; run \`sous org add ${values.org}\``);
     const started = new Date();
     const out = [];
-    for (const org of values.org ? [values.org] : config.orgs) {
+    for (const org of only ? [only] : config.orgs) {
       // --lock <session>: skip an org another run is still working on.
       if (values.lock) {
         const lock = takeLock(org, values.lock, started);
@@ -203,8 +206,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       out.push({ org, paused: isPaused(config, org), postingMode: profile.postingMode, due, skipped });
     }
     // Pick this run's reviews in code, so the cap holds whatever the prompt says.
-    let budget = config.maxReviewsPerRun;
-    const take = out.flatMap((o) => o.due.filter((d) => d.gate.action !== 'defer')).filter(() => budget-- > 0);
+    const take = takeOrder(out, config.maxReviewsPerRun);
     print({ take: take.map((d) => ({ ...d, paused: isPaused(config, d.org) })), orgs: out });
     return 0;
   },
@@ -480,8 +482,12 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     if (pull.state !== 'open') throw new Error(`${key} is ${pull.state}; not posting`);
     if (pull.head.sha !== draft.head) logEvent(draft.org, 'moved', { pr: key, head: draft.head, now: pull.head.sha, stage: 'post' });
     assertHead(key, pull.head.sha, draft.head, 'posting');
-    const asked = async () =>
-      askedYou(await get<{ users: { login: string }[]; teams: { slug: string }[] }>(gh, `repos/${draft.repo}/pulls/${draft.number}/requested_reviewers`), me, draft.org, await getAll<{ slug: string; organization: { login: string } }>(gh, 'user/teams?per_page=100'));
+    const asked = async () => {
+      const teams = await getAll<{ slug: string; organization: { login: string } }>(gh, 'user/teams?per_page=100');
+      if (askedYou(await get<{ users: { login: string }[]; teams: { slug: string }[] }>(gh, `repos/${draft.repo}/pulls/${draft.number}/requested_reviewers`), me, draft.org, teams)) return true;
+      // GitHub drops a request once it is answered (a hand review of yours): the timeline still has it.
+      return askedEver(await getAll<Parameters<typeof askedEver>[0][number]>(gh, `repos/${draft.repo}/issues/${draft.number}/timeline?per_page=100`), me, draft.org, teams);
+    };
     if (!ownPr && !state.prs[key] && !askedByHand(draft.org, key) && !(await asked())) throw new Error(`${key} never asked for your review, by name or through your teams, and isn't yours; not posting`);
     const clone = join(sousHome(), 'cache', draft.repo);
     if (!existsSync(clone)) throw new Error(`no clone at ${clone}; run sous checkout first`);
@@ -1235,7 +1241,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       for (const e of old) renameSync(join(drafts, e.name), join(dest, e.name));
     }
     const gh = await ghFor(profile.ghAccount);
-    const pull = await get<{ body: string | null; base: { ref: string }; head: { repo: { default_branch: string } | null } }>(gh, `repos/${repo}/pulls/${n}`);
+    const pull = await get<{ body: string | null; base: { ref: string }; head: { sha?: string; repo: { default_branch: string } | null } }>(gh, `repos/${repo}/pulls/${n}`);
     const clone = join(sousHome(), 'cache', repo);
     const atBase = (path: string): string => {
       try {
@@ -1247,7 +1253,22 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     // What the repo itself declares generated, read at the base (never the head, which could hide its own changes).
     const declared = existsSync(clone) ? generatedGlobs(atBase('.gitattributes'), atBase('.coderabbit.yaml')) : [];
     const generated = (p: string) => declared.some((g) => matchesGlob(p, g));
-    let files = (await getAll<{ filename: string; additions: number; deletions: number }>(gh, `repos/${repo}/pulls/${n}/files?per_page=100`)).filter((f) => !isNoise(f.filename) && !generated(f.filename));
+    const listed = (await getAll<{ filename: string; status?: string; additions: number; deletions: number; patch?: string }>(gh, `repos/${repo}/pulls/${n}/files?per_page=100`)).filter((f) => !isNoise(f.filename) && !generated(f.filename));
+    // GitHub sends no patch for a file too large to diff (or binary): no line of it takes an inline comment.
+    const noPatch = listed.filter((f) => f.patch === undefined && f.additions + f.deletions > 0).map((f) => f.filename);
+    // After a parent PR is squash-merged, the stacked branch still carries the parent's commits, so the API lists
+    // files whose content the base tip already has. The two-dot diff (head against the base tip) leaves them out.
+    let alreadyOnBase: string[] = [];
+    if (existsSync(clone) && pull.head.sha) {
+      try {
+        const differs = new Set(execFileSync('git', ['-c', 'core.quotePath=false', 'diff', '--name-only', '--no-renames', `origin/${pull.base.ref}`, pull.head.sha], { cwd: clone, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }).split('\n').filter(Boolean));
+        alreadyOnBase = listed.filter((f) => !differs.has(f.filename)).map((f) => f.filename);
+      } catch {
+        // The clone lacks the head or the base: keep GitHub's list.
+      }
+    }
+    const whole = listed.filter((f) => !alreadyOnBase.includes(f.filename)).map(({ patch: _patch, ...f }) => f);
+    let files = whole;
     if (values.since) {
       // An incremental review is sized by the range it reads, kept to the PR's own files so a base merge doesn't count.
       const own = new Set(files.map((f) => f.filename));
@@ -1256,8 +1277,15 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       // The compare API stops at 300 files; a cut-off list would under-size the review, so keep the whole PR then.
       if (range.length < 300) files = range.filter((f) => own.has(f.filename));
     }
+    const key = prKey(repo, Number(n));
+    // Files an earlier run's cap left unread join an incremental review, after its own files.
+    const carried = values.since ? carriedFor(org, key, pull.head.sha ?? '').filter((c) => whole.some((f) => f.filename === c)) : [];
+    for (const c of carried) if (!files.some((f) => f.filename === c)) files = [...files, whole.find((f) => f.filename === c)!];
     const stacked = pull.base.ref !== (pull.head.repo?.default_branch ?? 'main');
-    print({ ...plan(files, { stacked, orgRules: profile.ruleSources.length > 0, body: stripHidden(pull.body ?? '').text }), ...(old.length ? { staleDraftsMoved: old.length } : {}) });
+    const p = plan(files, { stacked, orgRules: profile.ruleSources.length > 0, body: stripHidden(pull.body ?? '').text, carried });
+    if (pull.head.sha) recordCapped(org, key, pull.head.sha, p.capped, carried);
+    if (p.tooLarge) logEvent(org, 'skipped', { pr: key, why: `too large: ${files.reduce((s, f) => s + f.additions + f.deletions, 0)} changed lines; name the commit range to review or retarget the base` });
+    print({ ...p, ...(carried.length ? { carried } : {}), ...(noPatch.length ? { noPatch } : {}), ...(alreadyOnBase.length ? { alreadyOnBase } : {}), ...(old.length ? { staleDraftsMoved: old.length } : {}) });
     return 0;
   },
 
