@@ -11,6 +11,8 @@ One entry per question, as a `## ` heading (one line naming the decision in plai
 - **Options:** two to four, each with what it changes, what it costs, and who does the work. Mark the one Sous would pick, and say why in one sentence.
 - **Until then:** what Sous does while the question is open (holds a comment, keeps a thread open, skips the PR).
 
+Only what the PR's author cannot answer is asked here: Sivantha's own rule against the code, a legal, privacy, compliance or money call, and how Sous itself behaves or what it posts in Sivantha's name. A fact about the change or its domain, or the author's own design trade-off, is asked on the PR as a comment instead, and the reply-judge saves the answer.
+
 One decision per entry. When two decisions are tangled, write two entries and say which to answer first.
 
 An entry Sivantha marks as unclear is rewritten with the missing context, never asked again as it stood.

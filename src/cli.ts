@@ -6,6 +6,8 @@ import { isPaused, loadConfig, loadProfile, saveConfig, saveProfile, type Config
 import { checkOutbound, ensureCanaries, otherOrgTerms } from './outbound.ts';
 import { hiddenInDiff, stripHidden } from './hidden.ts';
 import { CODEOWNERS_PATHS, parseCodeowners, unownedChanges } from './owners.ts';
+import { dropBotBoilerplate } from './boilerplate.ts';
+import { limitNotice, reaskDue, REASK_BODY } from './reask.ts';
 import { findSkill } from './skills.ts';
 import { changedPatches, conventionsFor, fetchArgs, generatedGlobs, prefetchBase } from './checkout.ts';
 import { helpFor } from './help.ts';
@@ -423,6 +425,14 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       removed += r.removed;
       return r.text.trim();
     };
+    // A bot's collapsed machine text (prompts for agents, its own analysis, file lists) is no point about the PR.
+    let boilerplate = 0;
+    const lean = (c: C): string | null => {
+      if (!c.user?.login.endsWith('[bot]')) return c.body;
+      const r = dropBotBoilerplate(c.body ?? '');
+      boilerplate += r.removed;
+      return r.text;
+    };
     if (values.json) {
       // Every comment and review with ids, for the signal collector: one sous call instead of bare gh api reads.
       const pick = (c: C) => ({ id: c.id, user: c.user?.login ?? 'ghost', inReplyTo: c.in_reply_to_id, state: c.state, at: c.created_at ?? c.submitted_at, updatedAt: c.updated_at, path: c.path, line: c.line, reactions: c.reactions?.total_count ?? 0, sous: hasMarker(c.body), body: clean(c.body) });
@@ -432,8 +442,9 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const parts = [`# ${clean(pull.title)}`, `Labels: ${pull.labels.map((l) => l.name).join(', ') || 'none'}`, clean(pull.body) || '(no description)'];
     for (const [heading, items] of sources) {
       const shown = items.filter(keep);
-      if (shown.length) parts.push(`## ${heading}`, ...shown.map((c) => `- ${c.user?.login ?? 'ghost'}${c.path ? ` on ${c.path}:${c.line ?? '?'}` : ''}${hasMarker(c.body) ? ' (Sous)' : ''}: ${clean(c.body).replace(/\n/g, '\n  ')}`));
+      if (shown.length) parts.push(`## ${heading}`, ...shown.map((c) => `- ${c.user?.login ?? 'ghost'}${c.path ? ` on ${c.path}:${c.line ?? '?'}` : ''}${hasMarker(c.body) ? ' (Sous)' : ''}: ${clean(lean(c)).replace(/\n/g, '\n  ')}`));
     }
+    if (boilerplate) parts.push(`Bot boilerplate removed: ${boilerplate} collapsed block(s).`);
     parts.push(`Hidden content removed: ${removed} item(s).`);
     console.log(parts.join('\n\n'));
     return 0;
@@ -521,7 +532,8 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const keep = checked.findings.filter((f, i) => !failing.has(i) && !existing.some((e) => isDuplicate(f, e)));
     const dropped = checked.findings.length - keep.length;
     if (dropped) logEvent(draft.org, 'dropped', { pr: key, failing: [...failing], duplicates: dropped - failing.size });
-    if (keep.length === 0 && failing.size === 0) {
+    const hasBody = !!draft.bodyPoints?.some((p) => p.trim());
+    if (keep.length === 0 && failing.size === 0 && !hasBody) {
       // Every point is one Sous already made on this PR: the head is reviewed, nothing new to say.
       state.prs[key] = { ...prev, head: draft.head, reviewedAt: new Date().toISOString(), ...(base ? { mergeBase: base } : {}), patchId: pull.head.sha === draft.head ? patchId(files) : undefined };
       saveState(draft.org, state);
@@ -529,7 +541,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       print({ pr: key, event: 'NONE', dropped });
       return 0;
     }
-    if (keep.length === 0) throw new Error('nothing left to post after checks; record the head with sous mark --verified');
+    if (keep.length === 0 && !hasBody) throw new Error('nothing left to post after checks; record the head with sous mark --verified');
     if (keep.length > config.maxCommentsPerReview) throw new LintError([`${keep.length} comments; at most ${config.maxCommentsPerReview} per review. Keep the most severe and drop the rest`]);
 
     let payload;
@@ -541,7 +553,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       if (e instanceof LintError) logEvent(draft.org, 'lint-refused', { pr: key, problems: e.problems });
       throw e;
     }
-    guardOutbound(draft.org, profile, key, payload.comments.map((c) => c.body));
+    guardOutbound(draft.org, profile, key, [payload.body, ...payload.comments.map((c) => c.body)].filter(Boolean));
     const requested = async () => (await get<{ users: { login: string }[] }>(gh, `repos/${draft.repo}/pulls/${draft.number}/requested_reviewers`)).users.map((u) => u.login);
     const wasRequested = (await requested()).includes(me);
     let posted;
@@ -825,6 +837,51 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
         .filter((c) => pr.commentIds.includes(c.id) && !c.in_reply_to_id && !pr.replyIds.includes(c.id))
         .map((c) => ({ id: c.id, path: c.path, line: c.line, outdated: c.line === null, resolved: resolved.has(c.id), sousHasLastWord: sousHasLastWord(comments, pr, c.id), body: c.body.split('\n\n')[0], sous: hasMarker(c.body) })),
     });
+    return 0;
+  },
+
+  /**
+   * Asks CodeRabbit to review a commit it skipped at its rate limit: posts `@coderabbitai review` as you,
+   * once per commit, when the PR is open, the notice's wait is over, the head has not moved since, and
+   * CodeRabbit has not reviewed since. Prints why when it does not ask.
+   */
+  async reask(args) {
+    const [org, rawRepo, n] = args;
+    const repo = rawRepo && org ? repoArg(org, rawRepo) : rawRepo;
+    if (!org || !repo || !n) throw new Error('usage: sous reask <org> <owner/repo> <number>');
+    const config = loadConfig();
+    const profile = loadProfile(org);
+    const key = prKey(repo, Number(n));
+    const skip = (why: string) => {
+      print({ pr: key, asked: false, why });
+      return 0;
+    };
+    if (!profile.coderabbit) return skip('this org has no CodeRabbit');
+    if (isPaused(config, org) || profile.postingMode === 'draft') return skip('posting is paused or in draft mode');
+    if (!watchedOrg(config.orgs, org) || !repo.toLowerCase().startsWith(`${org.toLowerCase()}/`)) throw new Error(`${repo} is not in a watched org; not posting`);
+    const gh = await ghFor(profile.ghAccount);
+    const pull = await get<{ state: string; head: { sha: string } }>(gh, `repos/${repo}/pulls/${n}`);
+    const head = pull.head.sha;
+    const comments = await getAll<{ user: { login: string } | null; body: string | null; created_at: string }>(gh, `repos/${repo}/issues/${n}/comments?per_page=100`);
+    const reviews = await getAll<{ user: { login: string } | null; submitted_at?: string }>(gh, `repos/${repo}/pulls/${n}/reviews?per_page=100`);
+    const headAt = (await get<{ commit: { committer: { date: string } } }>(gh, `repos/${repo}/commits/${head}`)).commit.committer.date;
+    const askedFile = join(orgDir(org), 'reasked.json');
+    const asked = readJson<Record<string, string>>(askedFile, {});
+    const due = reaskDue({
+      open: pull.state === 'open',
+      headAt,
+      notice: limitNotice(comments, profile.coderabbit.login),
+      reviewedAt: reviews.flatMap((r) => (r.user?.login === profile.coderabbit!.login && r.submitted_at ? [r.submitted_at] : [])),
+      askedAt: comments.filter((c) => (c.body ?? '').trim().toLowerCase() === REASK_BODY).map((c) => c.created_at),
+      askedHead: asked[key.toLowerCase()] === head,
+      now: new Date(),
+    });
+    if (!due.ask) return skip(due.why);
+    // Recorded before the post: a post whose reply is lost must never be made twice.
+    writeJson(askedFile, { ...asked, [key.toLowerCase()]: head });
+    await send(gh, 'POST', `repos/${repo}/issues/${n}/comments`, { body: REASK_BODY });
+    logEvent(org, 'reasked', { pr: key, head });
+    print({ pr: key, asked: true, head });
     return 0;
   },
 

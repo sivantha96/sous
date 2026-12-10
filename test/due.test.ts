@@ -40,7 +40,8 @@ test('patch id ignores line numbers, so a rebase that moves nothing keeps it', a
   assert.equal(pushScope({ head: 'h1', patchId: a }, { compareStatus: 'diverged', mergeBase: 'm2', patchId: moved }), 'skip');
   assert.equal(pushScope({ head: 'h1', mergeBase: 'm1', patchId: a }, { compareStatus: 'ahead', mergeBase: 'm1', patchId: changed }), 'incremental');
   assert.equal(pushScope({ head: 'h1', mergeBase: 'm1', patchId: a }, { compareStatus: 'ahead', mergeBase: 'm2', patchId: changed }), 'incremental', 'a base merge is incremental: checkout --since compares each file\'s own patch');
-  assert.equal(pushScope({ head: 'h1', mergeBase: 'm1', patchId: a }, { compareStatus: 'diverged', mergeBase: 'm1', patchId: changed }), 'full');
+  assert.equal(pushScope({ head: 'h1', mergeBase: 'm1', patchId: a }, { compareStatus: 'diverged', mergeBase: 'm1', patchId: changed }), 'incremental', 'a force push is incremental: checkout compares each file patch');
+  assert.equal(pushScope({ head: 'h1', patchId: a }, { compareStatus: 'diverged', mergeBase: 'm1', patchId: changed }), 'full', 'never reviewed in full: no merge base on record');
 });
 
 test('a re-request counts only when someone else asked after the last review', async () => {

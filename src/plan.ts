@@ -57,7 +57,8 @@ export function plan(files: PlanFile[], opts: { stacked: boolean; orgRules: bool
   let risk = 0;
   const weightOf = new Map<string, number>();
   for (const f of files) {
-    const segments = words(f.filename);
+    // A test file's name says what it tests, not what it changes: it adds no trigger or lens.
+    const segments = isTest(f.filename) ? [] : words(f.filename);
     let w = 0;
     for (const t of TRIGGERS) {
       if (segments.some((s) => t.segments.test(s))) {
@@ -71,8 +72,10 @@ export function plan(files: PlanFile[], opts: { stacked: boolean; orgRules: bool
     weightOf.set(f.filename, (isTest(f.filename) ? 0 : 1_000_000) + w * 1000 + Math.min(999, f.additions + f.deletions));
   }
   const changed = files.reduce((n, f) => n + f.additions + f.deletions, 0);
-  const sizeRisk = Math.min(30, Math.round(changed / 50));
-  if (sizeRisk >= 10) drivers.add(`${changed} changed lines`);
+  // Size risk counts code lines only: a thousand lines of new tests are not a thousand lines of risk.
+  const riskLines = files.filter((f) => !isTest(f.filename)).reduce((n, f) => n + f.additions + f.deletions, 0);
+  const sizeRisk = Math.min(30, Math.round(riskLines / 50));
+  if (sizeRisk >= 10) drivers.add(`${riskLines} changed code lines`);
   risk = Math.min(100, risk + sizeRisk);
   const untested = files.some((f) => !isTest(f.filename) && f.additions > 20) && !files.some((f) => isTest(f.filename));
   if (untested) {

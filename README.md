@@ -36,6 +36,7 @@ Only the engine lives here. Everything Sous learns lives in `~/.sous` on your ma
 | `sous ask` | Records a hand review, so `sous post` may post on a PR that never asked for you. Main session only |
 | `sous unlock` | Releases the run lock `sous due --lock` took, when the given session holds it |
 | `sous gate` | Waits for CodeRabbit on one PR, polling every 3 minutes |
+| `sous reask` | Asks CodeRabbit to review a commit it skipped at its rate limit: posts `@coderabbitai review` as you, once per commit, after the limit has lifted |
 | `sous checkout` | Read-only worktree of a PR head, without `.claude/`, `.mcp.json` and other AI-config paths (their changes are reviewed from the diff, their base copies read with `git show`). Also lists added lines that carry invisible or bidi characters (`hiddenCharacters`) |
 | `sous prtext` | The PR's title, body, reviews and comments with HTML comments and invisible characters removed, for the gatherer's `.pr-text.md`. The guard keeps the verifier and writer from reading that file |
 | `sous owners` | Changed paths whose CODEOWNERS owners (from the base branch, last match wins) nobody asked to review |
