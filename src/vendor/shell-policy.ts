@@ -350,7 +350,7 @@ export function parseCommandLine(command: string): ParseResult {
     }
 
     if (char === '(' || char === ')' || char === '{' || char === '}') {
-      return { ok: false, reason: 'Subshells and brace groups are not allowed' }
+      return { ok: false, reason: 'Subshells and brace groups are not allowed; a path with ( ) { } in it (a Next.js route group such as app/(app)/x.tsx) must be in single quotes' }
     }
 
     if (char === '|') {

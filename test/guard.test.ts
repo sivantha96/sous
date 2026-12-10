@@ -223,3 +223,25 @@ test('readers may list threads, grep cached repos and list candidates; only the 
   assert.ok(!ok('./bin/sous memory commit o x'));
   assert.ok(ok('./bin/sous memory commit o x', roleOf('reflector')));
 });
+
+test('any reader may check a PR head, a subagent the guard does not know included; posting stays refused', () => {
+  for (const agent of ['gatherer', 'general-purpose', 'verifier']) {
+    assert.ok(ok('./bin/sous headcheck o O/r 1 abcabcabcabc gather', roleOf(agent)), agent);
+    assert.ok(ok('./bin/sous head o O/r 346', roleOf(agent)), agent);
+    assert.ok(!ok('./bin/sous post /tmp/d.json', roleOf(agent)), agent);
+    assert.ok(!ok('./bin/sous pr-lock o O/r 1 s', roleOf(agent)), agent);
+  }
+  const bare = decide({ tool_name: 'Bash', tool_input: { command: "gh api repos/O/r/pulls/346 --jq '.head.sha'" }, agent_type: 'verifier' });
+  assert.equal(bare.ok, false);
+  assert.match(!bare.ok ? bare.reason : '', /run \.\/bin\/sous head <org> <repo> <n>/);
+  const comments = decide({ tool_name: 'Bash', tool_input: { command: 'gh api repos/O/r/pulls/346/comments' }, agent_type: 'verifier' });
+  assert.doesNotMatch(!comments.ok ? comments.reason : '', /sous head/);
+  assert.equal(decide({ tool_name: 'Bash', tool_input: { command: './bin/sous head o O/r 346' }, agent_type: 'verifier' }).ok, true);
+});
+
+test('a path with parentheses is read when quoted, and the refusal of an unquoted one says to quote it', () => {
+  assert.ok(ok("/usr/bin/git -C /x diff a...b -- 'apps/web/app/(app)/p.tsx'"));
+  const bare = checkCommand('/usr/bin/git -C /x diff a...b -- apps/web/app/(app)/p.tsx', roleOf('lens'), '/tmp');
+  assert.equal(bare.ok, false);
+  assert.match(!bare.ok ? bare.reason : '', /single quotes/);
+});
