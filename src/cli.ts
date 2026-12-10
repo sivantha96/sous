@@ -7,7 +7,7 @@ import { checkOutbound, ensureCanaries, otherOrgTerms } from './outbound.ts';
 import { hiddenInDiff, stripHidden } from './hidden.ts';
 import { CODEOWNERS_PATHS, parseCodeowners, unownedChanges } from './owners.ts';
 import { findSkill } from './skills.ts';
-import { changedPatches, conventionsFor, fetchArgs, generatedGlobs, prefetchBase } from './checkout.ts';
+import { changedPatches, conventionsFor, fetchArgs, fetchLocked, filesIn, generatedGlobs, parseNumstat, prefetchBase, sameHead } from './checkout.ts';
 import { helpFor } from './help.ts';
 import { findDue, patchId } from './due.ts';
 import { pollGate } from './gate.ts';
@@ -291,10 +291,16 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const env = { ...process.env, GH_TOKEN: token.trim() };
     // `due` read the PR at run start: it may have merged since, or been retargeted when its parent branch went.
     // A replay case is a PR as it was, usually merged since: use its own head and base, never the live PR.
-    const live = values.replay ? null : await get<{ state: string; merged_at: string | null; base: { ref: string } }>(await ghFor(profile.ghAccount), `repos/${repo}/pulls/${n}`);
+    const live = values.replay ? null : await get<{ state: string; merged_at: string | null; base: { ref: string }; head: { sha: string } }>(await ghFor(profile.ghAccount), `repos/${repo}/pulls/${n}`);
     if (live && live.state !== 'open') {
       print({ stop: live.merged_at ? 'merged' : 'closed', at: live.merged_at });
       return 3;
+    }
+    // A push between `due` and here: stop before the gatherer, the first paid stage, as a head check would later.
+    if (live && !sameHead(live.head.sha, head)) {
+      logEvent(org, 'moved', { pr: prKey(repo, Number(n)), head, now: live.head.sha, stage: 'checkout' });
+      print({ moved: true, now: live.head.sha });
+      return 4;
     }
     const retargetedFrom = live && live.base.ref !== baseArg ? baseArg : undefined;
     const base = live?.base.ref ?? baseArg;
@@ -308,7 +314,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     await run('git', ['config', '--local', '--unset-all', 'credential.helper'], { cwd: clone }).catch(() => undefined);
     await run('git', ['config', '--local', '--add', 'credential.helper', ''], { cwd: clone });
     await run('git', ['config', '--local', '--add', 'credential.helper', '!gh auth git-credential'], { cwd: clone });
-    await run('git', fetchArgs(n, !values.replay), { cwd: clone, env });
+    await fetchLocked(() => run('git', fetchArgs(n, !values.replay), { cwd: clone, env }), clone);
     if (values.replay && !(await run('git', ['rev-parse', '-q', '--verify', `refs/remotes/origin/${base}`], { cwd: clone }).then(() => true, () => false))) {
       // A replay case's stacked base branch is deleted once it merges; its last head lives on as its own PR's ref.
       const [owner] = repo.split('/');
@@ -335,11 +341,43 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     // The whole diff, exactly as git prints it, for lenses to read; the gatherer points to it instead of copying patches.
     const gitDiff = async (from: string) => (await run('git', ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', `origin/${base}...${from}`], { cwd: clone, env, maxBuffer: 256 * 1024 * 1024 })).stdout;
     const full = await gitDiff(head);
-    let scope: { changed: string[]; unchanged: string[] } | { full: true } | undefined;
+    let scope: { changed: string[]; unchanged: string[]; carried?: string[] } | { full: true } | undefined;
+    const stem = join(orgDir(org), 'drafts', `${repo.split('/')[1]}-${n}-${head.slice(0, 12)}`);
+    mkdirSync(join(orgDir(org), 'drafts'), { recursive: true });
+    const git = async (...a: string[]) => (await run('git', ['-c', 'core.quotePath=false', ...a], { cwd: clone, env, maxBuffer: 256 * 1024 * 1024 })).stdout;
+    const names = (out: string) => out.split('\n').filter(Boolean);
+    let mergeOnly = false;
+    let resolutionDiffFile: string | undefined;
     if (values.since) {
+      const since = values.since;
       // Incremental: only files whose own patch changed since the reviewed head; a base merge alone changes none.
-      const before = await run('git', ['fetch', '-q', 'origin', values.since], { cwd: clone, env }).then(() => gitDiff(values.since!)).catch(() => null);
-      scope = before === null ? { full: true } : changedPatches(before, full);
+      const before = await run('git', ['fetch', '-q', 'origin', since], { cwd: clone, env }).then(() => gitDiff(since)).catch(() => null);
+      if (before === null) scope = { full: true };
+      else {
+        // Main editing the base side of a PR file changes its patch but not the PR's copy: such a file is not new work.
+        const touched = await git('diff', '--name-only', '--no-renames', since, head).then((o) => new Set(names(o)), () => undefined);
+        scope = changedPatches(before, full, touched);
+        // The PR's own commits in the range. When every one is a merge, the author's work is the conflict
+        // resolutions alone, which `--remerge-diff` shows; the merged branch's edits are not the PR's.
+        const own = await git('rev-list', '--parents', `${since}..${head}`, `^origin/${base}`).then(names, () => []);
+        if (own.length && own.every((l) => l.split(' ').length > 2)) {
+          mergeOnly = true;
+          const resolution = await Promise.all(own.map((l) => git('show', '--remerge-diff', '--format=', l.split(' ')[0]!)))
+            .then((parts) => parts.join(''), () => null);
+          if (resolution !== null) {
+            resolutionDiffFile = `${stem}.since-${since.slice(0, 12)}.resolution.diff`;
+            writeFileSync(resolutionDiffFile, resolution);
+            const resolved = new Set(filesIn(resolution));
+            const all = [...scope.changed, ...scope.unchanged];
+            scope = { changed: all.filter((f) => resolved.has(f)), unchanged: all.filter((f) => !resolved.has(f)) };
+          }
+        }
+        // Files an earlier run's 40-file cap left unread (`sous plan` records them) join this review while the PR still changes them.
+        const unread = readJson<Record<string, { head: string; files: string[]; prev: string[] }>>(join(orgDir(org), 'unreviewed.json'), {});
+        const entry = Object.entries(unread).find(([k]) => k.toLowerCase() === prKey(repo, Number(n)).toLowerCase())?.[1];
+        const carried = (entry ? (entry.head === head ? entry.prev : entry.files) : []).filter((f) => (scope as { unchanged: string[] }).unchanged.includes(f));
+        if (carried.length) scope = { changed: [...scope.changed, ...carried], unchanged: scope.unchanged.filter((f) => !carried.includes(f)), carried };
+      }
     }
     const keep = scope && 'changed' in scope ? new Set(scope.changed) : null;
     // Lockfiles and generated output stay out of what lenses read; the gatherer lists them by name.
@@ -350,10 +388,32 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
         return !isNoise(name) && (!keep || keep.has(name));
       })
       .join('');
-    const diffFile = join(orgDir(org), 'drafts', `${repo.split('/')[1]}-${n}-${head.slice(0, 12)}.diff`);
-    mkdirSync(join(orgDir(org), 'drafts'), { recursive: true });
+    // A checkout of the same head with another scope (a reply-judge's full one) must never overwrite the review's.
+    const sinceStem = keep ? `${stem}.since-${values.since!.slice(0, 12)}` : stem;
+    const diffFile = `${sinceStem}.diff`;
     writeFileSync(diffFile, shown);
-    print({ tree, diffFile, ...(scope ? { scope } : {}), baseRef: `origin/${base}`, ...(retargetedFrom ? { baseRetargetedFrom: retargetedFrom } : {}), readInstructionsWith: `git -C ${clone} show origin/${base}:<path>`, baseConventions: conventions, excludedFromCheckout: AI_CONFIG, hiddenCharacters: hiddenInDiff(diff) });
+    const extra: Record<string, unknown> = {};
+    if (keep && keep.size === 0) {
+      // Nothing the PR owns changed since the last review. This file stands in for a verifier result with
+      // nothing kept, so `sous mark --verified` can record the head without a review being run for it.
+      const nothingNew = `${sinceStem}.nothing-new.json`;
+      writeJson(nothingNew, { kept: [], dropped: [], nothingNew: { since: values.since, head } });
+      extra.nothingNew = nothingNew;
+    }
+    if (keep && keep.size) {
+      const changed = [...keep].filter((f) => !isNoise(f));
+      extra.sinceNumstat = await git('diff', '--numstat', '--no-renames', values.since!, head, '--', ...keep).then((o) => parseNumstat(o).map((r) => ({ file: r.path, added: r.added, deleted: r.deleted })), () => []);
+      // A plain push: since..head is exactly what is new. After a force push it would carry the base's changes, so leave it out.
+      if (changed.length && (await run('git', ['merge-base', '--is-ancestor', values.since!, head], { cwd: clone }).then(() => true, () => false))) {
+        const sinceDiffFile = `${sinceStem}.increment.diff`;
+        writeFileSync(sinceDiffFile, await git('diff', '--no-ext-diff', values.since!, head, '--', ...changed));
+        extra.sinceDiffFile = sinceDiffFile;
+      }
+    }
+    if (mergeOnly) Object.assign(extra, { mergeOnly: true, ...(resolutionDiffFile ? { resolutionDiffFile } : {}) });
+    // The PR's own files with their counts, from the range the diff file uses: never the head against today's base tip.
+    const files = parseNumstat(await git('diff', '--numstat', '--no-ext-diff', `origin/${base}...${head}`));
+    print({ tree, diffFile, ...(scope ? { scope } : {}), ...extra, files, baseRef: `origin/${base}`, ...(retargetedFrom ? { baseRetargetedFrom: retargetedFrom } : {}), readInstructionsWith: `git -C ${clone} show origin/${base}:<path>`, baseConventions: conventions, excludedFromCheckout: AI_CONFIG, hiddenCharacters: hiddenInDiff(diff) });
     return 0;
   },
 
@@ -566,22 +626,44 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
 
   /** Whether the PR still sits at the head this review read. Exit 4 and a `moved` event when it doesn't, so a run stops before spending the next stage. */
   async headcheck(args) {
-    const [org, rawRepo, n, head, stage = 'review'] = args;
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { stack: { type: 'string' } } });
+    const [org, rawRepo, n, head, stage = 'review'] = positionals;
     const repo = rawRepo && org ? repoArg(org, rawRepo) : rawRepo;
-    if (!org || !repo || !n || !head) throw new Error('usage: sous headcheck <org> <owner/repo> <number> <head> [stage]');
-    const pull = await get<{ head: { sha: string }; state: string }>(await ghFor(loadProfile(org).ghAccount), `repos/${repo}/pulls/${n}`);
+    // 12 characters is the head in every draft file name; a longer one typed from memory only adds a way to be wrong.
+    if (!org || !repo || !n || !head || head.length < 12) throw new Error('usage: sous headcheck <org> <owner/repo> <number> <head, 12 characters or more> [stage] [--stack <key>]');
+    const profile = loadProfile(org);
+    const pull = await get<{ head: { sha: string }; base: { ref: string }; state: string }>(await ghFor(profile.ghAccount), `repos/${repo}/pulls/${n}`);
     const key = keyIn(loadState(org), prKey(repo, Number(n)));
+    const stack = values.stack ? { stack: values.stack } : {};
     if (pull.state !== 'open') {
+      logEvent(org, 'moved', { pr: key, head, state: pull.state, stage, ...stack });
       print({ moved: true, state: pull.state });
       return 4;
     }
-    if (pull.head.sha.startsWith(head) || head.startsWith(pull.head.sha)) {
-      print({ moved: false });
+    if (sameHead(pull.head.sha, head)) {
+      print({ moved: false, ...(pull.head.sha.startsWith(head) ? {} : { note: 'head typed wrong after character 12; use the 12-character head' }) });
       return 0;
     }
-    logEvent(org, 'moved', { pr: key, head, now: pull.head.sha, stage });
-    print({ moved: true, now: pull.head.sha });
-    return 4;
+    const now = pull.head.sha;
+    // A merge of the base alone moves the head but not the PR's diff: when the diff is the same line for line
+    // (hunk headers included, so every line number holds), the finished stages still stand.
+    const clone = join(sousHome(), 'cache', repo);
+    let baseOnly = false;
+    if (existsSync(clone)) {
+      try {
+        const { stdout: token } = await run('gh', ['auth', 'token', '--user', profile.ghAccount]);
+        const env = { ...process.env, GH_TOKEN: token.trim() };
+        const base = pull.base.ref;
+        await fetchLocked(() => run('git', ['fetch', '-q', 'origin', now, `+refs/heads/${base}:refs/remotes/origin/${base}`], { cwd: clone, env }), clone);
+        const diffOf = async (sha: string) => (await run('git', ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', `origin/${base}...${sha}`], { cwd: clone, env, maxBuffer: 256 * 1024 * 1024 })).stdout.split('\n').filter((l) => !l.startsWith('index ')).join('\n');
+        baseOnly = (await diffOf(head)) === (await diffOf(now));
+      } catch {
+        // The clone can't tell: treat it as a real move.
+      }
+    }
+    logEvent(org, 'moved', { pr: key, head, now, stage, ...(baseOnly ? { baseOnly: true } : {}), ...stack });
+    print({ moved: true, ...(baseOnly ? { baseOnly: true } : {}), now });
+    return baseOnly ? 0 : 4;
   },
 
   /** Records a head as reviewed with nothing to post. Requires the verifier's result, so a crash is never a clean review. */

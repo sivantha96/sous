@@ -41,3 +41,40 @@ test('generated globs come from linguist-generated and negated CodeRabbit path f
   assert.deepEqual(globs, ['**/pnpm-lock.yaml', 'infra/vendors/sdks/**']);
   assert.ok(matchesGlob('infra/vendors/sdks/sentry/bin/a.js', globs[1]!));
 });
+
+test("a file whose patch changed only because main edited its base side is not new work; a file new to the PR's diff always is", async () => {
+  const { changedPatches } = await import('../src/checkout.ts');
+  const d = (file: string, context: string) => `diff --git a/${file} b/${file}\nindex 111..222 100644\n--- a/${file}\n+++ b/${file}\n@@ -1,2 +1,2 @@\n ${context}\n-old\n+new\n`;
+  const before = d('a.ts', 'as main had it');
+  const after = d('a.ts', 'as main has it now') + d('late.ts', 'x');
+  assert.deepEqual(changedPatches(before, after, new Set()).changed, ['late.ts']);
+  assert.deepEqual(changedPatches(before, after, new Set(['a.ts'])).changed, ['a.ts', 'late.ts']);
+  assert.deepEqual(changedPatches(before, after).changed, ['a.ts', 'late.ts']);
+});
+
+test('two fetches in one clone never overlap, and one that loses a ref lock is tried once more', async () => {
+  const { fetchLocked } = await import('../src/checkout.ts');
+  const { mkdtempSync, mkdirSync, existsSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const clone = mkdtempSync(join(tmpdir(), 'sous-fetch-'));
+  mkdirSync(join(clone, '.git'));
+  let running = 0;
+  let most = 0;
+  const slow = async () => {
+    most = Math.max(most, ++running);
+    await new Promise((r) => setTimeout(r, 30));
+    running--;
+  };
+  await Promise.all([fetchLocked(slow, clone, { pollMs: 5 }), fetchLocked(slow, clone, { pollMs: 5 })]);
+  assert.equal(most, 1);
+  assert.ok(!existsSync(join(clone, '.git', 'sous-fetch.lock')));
+  let calls = 0;
+  const flaky = async () => {
+    if (calls++ === 0) throw Object.assign(new Error('Command failed'), { stderr: "error: cannot lock ref 'refs/remotes/origin/main': is at abc but expected def" });
+  };
+  await fetchLocked(flaky, clone, { retryMs: 0 });
+  assert.equal(calls, 2);
+  await assert.rejects(fetchLocked(async () => Promise.reject(new Error('could not read from remote')), clone), /could not read/);
+  assert.ok(!existsSync(join(clone, '.git', 'sous-fetch.lock')), 'a failed fetch frees the lock');
+});
