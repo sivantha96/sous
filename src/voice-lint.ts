@@ -1,7 +1,11 @@
 import { findSecrets } from './published.ts';
 
 /** `suggestion` is the lowest tier: kept in eval drafts, posted only when the org turns it on. */
-export type Severity = 'major' | 'minor' | 'nit' | 'suggestion';
+export type Severity = 'critical' | 'major' | 'minor' | 'nit' | 'suggestion';
+
+/** The label `sous post` puts at the start of every comment, so the author sees how much each one matters. */
+export const LABEL: Record<Severity, 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'MINOR'> = { critical: 'CRITICAL', major: 'HIGH', minor: 'MEDIUM', nit: 'MINOR', suggestion: 'MINOR' };
+export const labelled = (severity: Severity, text: string): string => `**[${LABEL[severity]}]** ${text}`;
 export type Side = 'RIGHT' | 'LEFT';
 
 /** Exact text at a cited line: checked against the head (RIGHT) or the base (LEFT) before posting. */
@@ -55,6 +59,8 @@ export function lintText(text: string): string[] {
 export function lintFinding(f: Finding): string[] {
   const problems = lintText(`${f.body}\n${f.fix ?? ''}`);
   if (/^#{1,6}\s/m.test(f.body)) problems.push('heading in an inline comment');
+  if (!(f.severity in LABEL)) problems.push(`unknown severity "${String(f.severity)}": one of ${Object.keys(LABEL).join(', ')}`);
+  if (/^\W*(critical|high|medium|minor|major|low)\b\W*[:\]*]/i.test(f.body.trim())) problems.push('severity label written in the body; `sous post` adds it');
   if (!f.path || !Number.isInteger(f.line) || f.line < 1) problems.push('finding has no file and line');
   return problems;
 }

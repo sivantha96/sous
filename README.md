@@ -84,7 +84,8 @@ Only the engine lives here. Everything Sous learns lives in `~/.sous` on your ma
 ## Rules this code enforces
 
 - Never approves: `APPROVE` is not a value the review type can hold, and `postReview` refuses it at run time.
-- Requests changes for any major finding; minors and nits only comment.
+- Requests changes for any critical or major finding; minors and nits only comment.
+- Every comment opens with its severity: **[CRITICAL]**, **[HIGH]** (major), **[MEDIUM]** (minor) or **[MINOR]** (nit, suggestion). `sous post` adds the label; the writer never does.
 - Paused orgs and orgs in draft mode get pending reviews.
 - Dismisses only its own reviews: posted by your account, carrying the Sous marker, and recorded in state.
 - Text that fails the voice lint is never posted.

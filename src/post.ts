@@ -1,7 +1,7 @@
 import { diffLines } from './evidence.ts';
 import { cleanForPublishing } from './published.ts';
 import { get, send, type Gh } from './gh.ts';
-import { lintFinding, lintText, type Finding } from './voice-lint.ts';
+import { labelled, lintFinding, lintText, type Finding } from './voice-lint.ts';
 
 /** APPROVE is deliberately not in this type: Sous never approves. */
 export type ReviewEvent = 'COMMENT' | 'REQUEST_CHANGES';
@@ -30,7 +30,8 @@ export const hasMarker = (body: string | null | undefined): boolean => /<!-- sou
 /** Every comment and reply Sous posts ends with the italic attribution, then the hidden marker. */
 export const signed = (text: string, attribution: string, head: string): string => `${cleanForPublishing(text.trim())}\n\n_${attribution}_\n\n${marker(head)}`;
 
-const render = (f: Finding): string => (f.fix?.trim() ? `${f.body}\n\nFix: ${f.fix}` : f.body);
+/** Every comment opens with its severity label: CRITICAL, HIGH, MEDIUM or MINOR. */
+const render = (f: Finding): string => labelled(f.severity, f.fix?.trim() ? `${f.body}\n\nFix: ${f.fix}` : f.body);
 
 /** RIGHT-side line numbers a review comment may anchor to: lines a hunk adds or keeps. */
 export const rightLines = (patch: string | undefined): Set<number> => diffLines(patch).RIGHT;
@@ -108,7 +109,7 @@ export function buildReview(
     })),
   };
   // GitHub refuses REQUEST_CHANGES on your own PR, and Sous posts as you.
-  if (!opts.pending) payload.event = !opts.ownPr && d.findings.some((f) => f.severity === 'major') ? 'REQUEST_CHANGES' : 'COMMENT';
+  if (!opts.pending) payload.event = !opts.ownPr && d.findings.some((f) => f.severity === 'critical' || f.severity === 'major') ? 'REQUEST_CHANGES' : 'COMMENT';
   return payload;
 }
 

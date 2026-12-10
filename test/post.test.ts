@@ -16,6 +16,16 @@ test('any major requests changes; minors and nits only comment', () => {
   assert.equal(buildReview(draft([major]), { pending: false, ownPr: true }).event, 'COMMENT', 'GitHub refuses request-changes on your own PR');
 });
 
+test('every comment opens with its severity label, and a critical requests changes', () => {
+  const critical = { ...major, severity: 'critical' as const };
+  const minor = { ...nit, severity: 'minor' as const };
+  const p = buildReview(draft([critical, major, minor, nit]), { pending: false });
+  assert.deepEqual(p.comments.map((c) => c.body.split(' ')[0]), ['**[CRITICAL]**', '**[HIGH]**', '**[MEDIUM]**', '**[MINOR]**']);
+  assert.equal(buildReview(draft([critical]), { pending: false }).event, 'REQUEST_CHANGES');
+  assert.throws(() => buildReview(draft([{ ...major, body: 'HIGH: this throws on an empty list' }]), { pending: false }), /severity label written in the body/);
+  assert.throws(() => buildReview(draft([{ ...major, severity: 'blocker' as never }]), { pending: false }), /unknown severity/);
+});
+
 test('paused or draft mode leaves the review pending', () => {
   assert.equal(buildReview(draft([major]), { pending: true }).event, undefined);
 });
