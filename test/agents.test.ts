@@ -67,3 +67,10 @@ test('a lens always writes its JSON file, and review offers it no inline fallbac
   const review = readFileSync(new URL('../.claude/commands/review.md', import.meta.url), 'utf8');
   assert.match(review, /Never offer the lens a fallback/);
 });
+
+test('threads join to comments by id, a missing lens file goes back to Write, and a follow-up PR counts as a fix', () => {
+  const body = (f: string) => agents.find(([n]) => n === f)![1];
+  assert.match(body('gatherer.md'), /never by order/);
+  assert.match(body('signal-collector.md'), /fixedInFollowUp/);
+  assert.match(readFileSync(new URL('../.claude/commands/review.md', import.meta.url), 'utf8'), /missingFile/);
+});
