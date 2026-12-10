@@ -167,12 +167,31 @@ test('post refuses at once when your own pending review blocks posting', () => {
 
 test('headcheck exits 0 on the same head, and 4 with a moved event on a new one', () => {
   const c = cli();
-  const same = c.run(['headcheck', 'o', 'o/r', '1', 'aaa', 'verifier'], { 'repos/o/r/pulls/1': { state: 'open', head: { sha: 'aaa' } } });
+  const [a, b] = ['a'.repeat(40), 'b'.repeat(40)];
+  const same = c.run(['headcheck', 'o', 'o/r', '1', a, 'verifier'], { 'repos/o/r/pulls/1': { state: 'open', base: { ref: 'main' }, head: { sha: a } } });
   assert.equal(same.code, 0, same.err);
+  assert.deepEqual(same.json(), { moved: false });
   assert.equal(c.events().length, 0);
-  const moved = c.run(['headcheck', 'o', 'o/r', '1', 'aaa', 'verifier'], { 'repos/o/r/pulls/1': { state: 'open', head: { sha: 'bbb' } } });
+  const moved = c.run(['headcheck', 'o', 'o/r', '1', a, 'verifier', '--stack', 'o/r:part-1'], { 'repos/o/r/pulls/1': { state: 'open', base: { ref: 'main' }, head: { sha: b } } });
   assert.equal(moved.code, 4);
-  assert.deepEqual([c.events().at(-1).type, c.events().at(-1).now, c.events().at(-1).stage], ['moved', 'bbb', 'verifier']);
+  assert.deepEqual([c.events().at(-1).type, c.events().at(-1).now, c.events().at(-1).stage, c.events().at(-1).stack], ['moved', b, 'verifier', 'o/r:part-1']);
+});
+
+test('headcheck compares the first 12 characters, so a head mistyped after them is no move; a closed PR logs a moved event', () => {
+  const c = cli();
+  const live = 'b9f92dc4b6afbfc9' + '0'.repeat(24);
+  const routes = { 'repos/o/r/pulls/1': { state: 'open', base: { ref: 'main' }, head: { sha: live } } };
+  const typo = c.run(['headcheck', 'o', 'o/r', '1', 'b9f92dc4b6af9c8a' + '0'.repeat(24), 'lens'], routes);
+  assert.equal(typo.code, 0, typo.err);
+  assert.match(typo.json().note, /12-character head/);
+  assert.equal(c.run(['headcheck', 'o', 'o/r', '1', 'b9f92dc4b6af', 'lens'], routes).code, 0);
+  assert.equal(c.events().length, 0);
+  const short = c.run(['headcheck', 'o', 'o/r', '1', 'b9f', 'lens'], routes);
+  assert.equal(short.code, 1);
+  assert.match(short.err, /12 characters or more/);
+  const closed = c.run(['headcheck', 'o', 'o/r', '1', live, 'lens'], { 'repos/o/r/pulls/1': { state: 'closed', base: { ref: 'main' }, head: { sha: live } } });
+  assert.equal(closed.code, 4);
+  assert.deepEqual([c.events().at(-1).type, c.events().at(-1).state, c.events().at(-1).stage], ['moved', 'closed', 'lens']);
 });
 
 test('reply refuses when Sous already has the last word in the thread', () => {
