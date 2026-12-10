@@ -75,7 +75,8 @@ export function pushScope(seen: { head: string; mergeBase?: string; patchId?: st
   if (seen.patchId && seen.patchId === now.patchId) return 'skip';
   // Only after a review Sous posted (post records mergeBase): a head only baselined was never reviewed in full.
   // A base merged in moves the merge base but not the PR's own patch; checkout --since compares patches per file.
-  if (now.compareStatus === 'ahead' && seen.mergeBase) return 'incremental';
+  // A force push too: checkout --since compares each file's patch against the current base, and falls back to full when the old head is gone.
+  if ((now.compareStatus === 'ahead' || now.compareStatus === 'diverged') && seen.mergeBase) return 'incremental';
   return 'full';
 }
 

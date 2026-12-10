@@ -13,6 +13,26 @@ export interface Draft {
   number: number;
   head: string;
   findings: Finding[];
+  /** Points about the PR itself (its title, its description, a file GitHub serves no patch for): one line each, in the review body. */
+  bodyPoints?: string[];
+  /** On a partial review: how many changed files Sous read, and how many the PR has. */
+  filesRead?: number;
+  filesTotal?: number;
+  /** Comments the per-review limit left out. */
+  commentsCut?: number;
+}
+
+/**
+ * The review body, one line each: what a partial review did not read, and the points about the PR
+ * itself, which have no diff line to sit on. Empty for a full review with no such point.
+ */
+export function bodyLines(d: Pick<Draft, 'bodyPoints' | 'filesRead' | 'filesTotal' | 'commentsCut'>): string[] {
+  const lines: string[] = [];
+  const partial = d.filesRead !== undefined && d.filesTotal !== undefined && d.filesRead < d.filesTotal;
+  if (partial) lines.push(`Sous read ${d.filesRead} of ${d.filesTotal} changed files; the rest were not reviewed.`);
+  if (d.commentsCut) lines.push(`${d.commentsCut} more ${d.commentsCut === 1 ? 'comment was' : 'comments were'} left out by the limit per review.`);
+  for (const p of d.bodyPoints ?? []) if (p.trim()) lines.push(p.trim().replace(/\s*\n\s*/g, ' '));
+  return lines.length > 1 ? lines.map((l) => `- ${l}`) : lines;
 }
 
 export interface ReviewPayload {
@@ -82,7 +102,9 @@ export function buildReview(
   }
   if (!opts.suggestions) for (const f of d.findings.filter((f) => f.severity === 'suggestion')) problems.push(`${f.path}:${f.line}: suggestions are off for this org; leave them out (they still count in evals)`);
   for (const f of d.findings.filter((f) => f.owner)) problems.push(`${f.path}:${f.line}: owner decision; it goes to questions.md, never the PR`);
-  if (d.findings.length === 0) problems.push('no findings; record the head with `sous mark` instead');
+  const body = bodyLines(d);
+  for (const l of body) problems.push(...lintText(l).map((p) => `review body: ${p}`));
+  if (d.findings.length === 0 && !d.bodyPoints?.some((p) => p.trim())) problems.push('no findings; record the head with `sous mark` instead');
   if (!/^[0-9a-f]{40}$/.test(d.head)) problems.push('head is not a full commit sha');
   const anchors = new Map(opts.files.map((f) => [f.filename, diffLines(f.patch)]));
   for (const f of d.findings) {
@@ -96,10 +118,10 @@ export function buildReview(
   }
   if (problems.length) throw new LintError(problems);
 
-  // No review body: the inline comments are the whole review.
+  // The body is empty unless the review was partial or has a point about the PR itself.
   const payload: ReviewPayload = {
     commit_id: d.head,
-    body: '',
+    body: body.length ? signed(body.join('\n'), opts.attribution, d.head) : '',
     comments: d.findings.map((f) => ({
       path: f.path,
       line: f.line,
