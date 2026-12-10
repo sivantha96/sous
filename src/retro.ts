@@ -26,6 +26,8 @@ interface RunUsage {
   totals?: Record<string, Usage>;
   byAgent?: Record<string, Record<string, Usage>>;
   seconds?: Record<string, number>;
+  /** Seconds the machine slept during the run, already left out of `seconds`. */
+  slept?: number;
 }
 
 /**
@@ -40,6 +42,21 @@ export function retro(events: LoggedEvent[], since: string, history = 10, scope:
   const isRunUsage = (e: LoggedEvent) => e.type === 'usage' && (e.label === 'run' || e.label === 'review');
   const usage = run.filter(isRunUsage) as (LoggedEvent & RunUsage)[];
   const past = (events.filter((e) => isRunUsage(e) && e.at < since) as (LoggedEvent & RunUsage)[]).slice(-history);
+  // Reviews each run posted: those logged since the run usage before it. A run logs its usage after its reviews.
+  const reviewsOf = new Map<LoggedEvent, number>();
+  let posted = 0;
+  for (const e of events) {
+    if (e.type === 'reviewed' || e.type === 'adopted') posted++;
+    else if (isRunUsage(e)) {
+      reviewsOf.set(e, posted);
+      posted = 0;
+    }
+  }
+  // A median over every run mixes empty runs with full reviews, so a busy run reads as waste: compare per review.
+  const pastWithReviews = past.flatMap((u) => (reviewsOf.get(u) ? [{ u, reviews: reviewsOf.get(u)! }] : []));
+  const reviews = run.filter((e) => e.type === 'reviewed' || e.type === 'adopted').length;
+  const paidTokens = usage.reduce((s, u) => s + paid(u.totals), 0);
+  const slept = usage.reduce((s, u) => s + (u.slept ?? 0), 0);
   const byAgent: Record<string, { paidTokens: number; seconds: number }> = {};
   for (const u of usage) {
     for (const [agent, totals] of Object.entries(u.byAgent ?? {})) (byAgent[agent] ??= { paidTokens: 0, seconds: 0 }).paidTokens += paid(totals);
@@ -55,9 +72,24 @@ export function retro(events: LoggedEvent[], since: string, history = 10, scope:
     // What the review-judge scored 2 or lower this run: the reflector looks for the cause.
     lowScores: run.filter((e) => e.type === 'scored' && Object.values((e.scores ?? {}) as Record<string, number>).some((v) => v <= LOW)),
     cost: usage.length
-      ? { paidTokens: usage.reduce((s, u) => s + paid(u.totals), 0), cacheReadTokens: usage.reduce((s, u) => s + cacheRead(u.totals), 0), seconds: usage.reduce((s, u) => s + (u.seconds?.main ?? 0), 0), byAgent }
+      ? {
+          paidTokens,
+          cacheReadTokens: usage.reduce((s, u) => s + cacheRead(u.totals), 0),
+          seconds: usage.reduce((s, u) => s + (u.seconds?.main ?? 0), 0),
+          // Time the machine slept mid-run: not in `seconds`, shown so a long gap on the clock is explained.
+          ...(slept ? { sleptSeconds: slept } : {}),
+          reviews,
+          ...(reviews ? { paidTokensPerReview: Math.round(paidTokens / reviews) } : {}),
+          byAgent,
+        }
       : null,
-    recent: { runs: past.length, medianPaidTokens: median(past.map((u) => paid(u.totals))), medianSeconds: median(past.map((u) => u.seconds?.main ?? 0).filter(Boolean)) },
+    recent: {
+      runs: past.length,
+      medianPaidTokens: median(past.map((u) => paid(u.totals))),
+      medianSeconds: median(past.map((u) => u.seconds?.main ?? 0).filter(Boolean)),
+      medianPaidTokensPerReview: median(pastWithReviews.map((r) => Math.round(paid(r.u.totals) / r.reviews))),
+      medianSecondsPerReview: median(pastWithReviews.map((r) => Math.round((r.u.seconds?.main ?? 0) / r.reviews)).filter(Boolean)),
+    },
   };
 }
 
