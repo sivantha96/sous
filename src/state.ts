@@ -205,3 +205,27 @@ export function askedYou(req: { users: { login: string }[]; teams: { slug: strin
   const mine = new Set(myTeams.filter((t) => lower(t.organization.login) === lower(org)).map((t) => lower(t.slug)));
   return req.teams.some((t) => mine.has(lower(t.slug)));
 }
+
+interface RequestEvent {
+  event: string;
+  requested_reviewer?: { login: string } | null;
+  requested_team?: { slug: string } | null;
+}
+
+/**
+ * A request for you or one of your teams that was never withdrawn, read from the PR's timeline.
+ * GitHub drops a request from `requested_reviewers` once it is answered, which logs no removal.
+ */
+export function askedEver(events: RequestEvent[], me: string, org: string, myTeams: { slug: string; organization: { login: string } }[]): boolean {
+  const lower = (s: string) => s.toLowerCase();
+  const mine = new Set(myTeams.filter((t) => lower(t.organization.login) === lower(org)).map((t) => lower(t.slug)));
+  const who = (e: RequestEvent) => (e.requested_reviewer && lower(e.requested_reviewer.login) === lower(me) ? 'me' : e.requested_team && mine.has(lower(e.requested_team.slug)) ? `team:${lower(e.requested_team.slug)}` : null);
+  const open = new Set<string>();
+  for (const e of events) {
+    const w = who(e);
+    if (!w) continue;
+    if (e.event === 'review_requested') open.add(w);
+    else if (e.event === 'review_request_removed') open.delete(w);
+  }
+  return open.size > 0;
+}

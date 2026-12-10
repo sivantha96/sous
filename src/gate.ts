@@ -19,6 +19,8 @@ export const POLL_SECONDS = 180;
 export const MAX_WAIT_IN_RUN_SECONDS = 15 * 60;
 /** How long after a push Sous waits for CodeRabbit to start at all. */
 export const START_GRACE_SECONDS = 30 * 60;
+/** A head pushed this recently is likely to move again: wait for it to settle, with or without CodeRabbit. */
+export const QUIET_SECONDS = 15 * 60;
 
 export function gate(input: {
   enabled: boolean;
@@ -27,13 +29,16 @@ export function gate(input: {
   runStartedAt: Date;
   now: Date;
 }): GateResult {
-  if (!input.enabled) return { action: 'review' };
   const { check, rateLimited } = input.signal;
   const waitedInRun = (input.now.getTime() - input.runStartedAt.getTime()) / 1000;
   const wait = (reason: string): GateResult =>
     waitedInRun + POLL_SECONDS > MAX_WAIT_IN_RUN_SECONDS
       ? { action: 'defer', reason }
       : { action: 'wait', recheckSeconds: POLL_SECONDS };
+  const sincePush = (input.now.getTime() - input.pushedAt.getTime()) / 1000;
+  // A review of a head the author is still pushing to is thrown away at the next head check.
+  if (sincePush < QUIET_SECONDS) return wait('the author pushed under 15 minutes ago');
+  if (!input.enabled) return { action: 'review' };
 
   if (check && check.status !== 'completed') return wait('CodeRabbit is still reviewing');
   if (check) {
@@ -42,7 +47,6 @@ export function gate(input: {
     return { action: 'review', note: rateLimited ? 'CodeRabbit was rate limited on this commit' : `CodeRabbit finished as ${check.conclusion ?? 'unknown'} without a review` };
   }
   if (rateLimited) return { action: 'review', note: 'CodeRabbit was rate limited on this commit' };
-  const sincePush = (input.now.getTime() - input.pushedAt.getTime()) / 1000;
   if (sincePush < START_GRACE_SECONDS) return wait('CodeRabbit has not started yet');
   return { action: 'review', note: 'CodeRabbit did not run on this commit' };
 }

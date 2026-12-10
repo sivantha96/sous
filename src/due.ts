@@ -2,7 +2,7 @@ import type { Profile } from './config.ts';
 import { gate, readCodeRabbit, type GateResult } from './gate.ts';
 import { get, getAll, type Gh } from './gh.ts';
 import { hasMarker } from './post.ts';
-import { prKey, type OrgState } from './state.ts';
+import { askedByHand, askedEver, prKey, type OrgState } from './state.ts';
 import { threadSignals, type PrComment, type ThreadSignal } from './threads.ts';
 
 /** REPLY: teammates replied or reacted on Sous's comments, with no new push to review. REREQUESTED: the author asked for your review again after Sous's last review, with no new push. */
@@ -22,6 +22,38 @@ export interface DueItem {
   /** `incremental`: the previous head is an ancestor, so `sous checkout --since` reviews only the files whose own patch changed after `since` (a base merge alone changes none). */
   scope: 'full' | 'incremental';
   since?: string;
+  /** On a pushed PR: the merge base Sous recorded and the one now, so a learning round can tell why a push was reviewed in full. */
+  seenMergeBase?: string;
+  mergeBase?: string;
+  /** `<repo>:<head branch of the stack's bottom PR>` when this PR is part of a stack of open PRs. */
+  stack?: string;
+}
+
+/**
+ * The stack an open PR belongs to: its base is another open PR's head branch, or its head branch is
+ * another's base. Named by the bottom PR's head branch, the one whose base no open PR has as its head.
+ */
+export function stackOf(pulls: { number: number; head: { ref: string }; base: { ref: string } }[], n: number): string | null {
+  const byHead = new Map(pulls.map((p) => [p.head.ref, p]));
+  let at = pulls.find((p) => p.number === n);
+  if (!at) return null;
+  const stacked = byHead.has(at.base.ref) || pulls.some((p) => p.base.ref === at!.head.ref);
+  if (!stacked) return null;
+  // Walk down to the bottom; the hop limit ends a loop of branches based on each other.
+  for (let hops = 0; hops < pulls.length && byHead.has(at.base.ref); hops++) at = byHead.get(at.base.ref)!;
+  return at.head.ref;
+}
+
+/**
+ * This run's reviews, capped in code. A PR still waiting on CodeRabbit goes after its org's ready PRs,
+ * so its wait overlaps their reviews instead of holding them. The cap picks first, so the set never changes.
+ */
+export function takeOrder<T extends { org: string; gate: GateResult }>(orgs: { org: string; due: T[] }[], cap: number): T[] {
+  let budget = cap;
+  const take = orgs.flatMap((o) => o.due.filter((d) => d.gate.action !== 'defer')).filter(() => budget-- > 0);
+  const orgAt = new Map(orgs.map((o, i) => [o.org, i]));
+  // Array sort is stable, so each org's ready PRs keep due's order.
+  return take.sort((a, b) => orgAt.get(a.org)! - orgAt.get(b.org)! || Number(a.gate.action === 'wait') - Number(b.gate.action === 'wait'));
 }
 
 /**
@@ -110,6 +142,7 @@ interface Pull {
   head: { sha: string };
   base: { ref: string };
 }
+type Team = { slug: string; organization: { login: string } };
 
 export async function findDue(gh: Gh, profile: Profile, state: OrgState, me: string, runStartedAt: Date): Promise<{ due: DueItem[]; skipped: { pr: string; why: string }[]; rebased: { pr: string; head: string; mergeBase?: string }[] }> {
   // Teammates' PRs that asked for you or that you reviewed, and your own PRs: Sous reviews those too.
@@ -126,6 +159,8 @@ export async function findDue(gh: Gh, profile: Profile, state: OrgState, me: str
   const due: DueItem[] = [];
   const skipped: { pr: string; why: string }[] = [];
   const rebased: { pr: string; head: string; mergeBase?: string }[] = [];
+  let teams: Promise<Team[]> | undefined;
+  const myTeams = (): Promise<Team[]> => (teams ??= getAll<Team>(gh, 'user/teams?per_page=100'));
   // One PR's failure is logged as skipped; it never stops the other PRs or the org.
   await mapLimit([...found.values()], 6, async (item) => {
     const repo = item.repository_url.split('/repos/')[1]!;
@@ -135,6 +170,13 @@ export async function findDue(gh: Gh, profile: Profile, state: OrgState, me: str
       skipped.push({ pr: prKey(repo, item.number), why: `error: ${(e as Error).message.slice(0, 200)}` });
     }
   });
+  // Mark stacks, so the run can stop the other parts of one the author is still re-pushing.
+  const openPulls = new Map<string, Promise<Parameters<typeof stackOf>[0]>>();
+  for (const d of due) {
+    if (!openPulls.has(d.repo)) openPulls.set(d.repo, getAll<Parameters<typeof stackOf>[0][number]>(gh, `repos/${d.repo}/pulls?state=open&per_page=100`).catch(() => []));
+    const root = stackOf(await openPulls.get(d.repo)!, d.number);
+    if (root) d.stack = `${d.repo}:${root}`;
+  }
   return { due: due.sort(byPriority), skipped, rebased };
 
   async function one(item: SearchItem, repo: string): Promise<void> {
@@ -158,6 +200,12 @@ export async function findDue(gh: Gh, profile: Profile, state: OrgState, me: str
       return;
     }
     const reason = pushed;
+    // `sous post` posts only where you were asked. A teammate's PR found only because you reviewed it, never in
+    // state, gets the same test here, before a review is spent on it.
+    if (reason === 'NEW' && pull.user.login !== me && !requested.has(`${item.repository_url}#${item.number}`) && !askedByHand(profile.org, key)) {
+      const events = await getAll<Parameters<typeof askedEver>[0][number]>(gh, `repos/${repo}/issues/${item.number}/timeline?per_page=100`);
+      if (!askedEver(events, me, profile.org, await myTeams())) return void skipped.push({ pr: key, why: 'not asked: found only because you reviewed it; sous post would refuse (run sous ask to review it)' });
+    }
     const reviews = await getAll<Parameters<typeof yourLatestHead>[0][number] & { id: number; state: string }>(gh, `repos/${repo}/pulls/${item.number}/reviews?per_page=100`);
     if (yourLatestHead(reviews, me, seen?.reviewIds) === pull.head.sha) return;
     // GitHub allows one pending review per person per PR, and Sous posts as you: yours blocks every post.
@@ -167,6 +215,7 @@ export async function findDue(gh: Gh, profile: Profile, state: OrgState, me: str
     const files = fileList.map((f) => f.filename);
     if (isNoiseOnly(files)) return void skipped.push({ pr: key, why: 'only lockfiles or generated files' });
     let scope: DueItem['scope'] = 'full';
+    let bases: Pick<DueItem, 'seenMergeBase' | 'mergeBase'> = {};
     if (reason === 'PUSHED' && seen) {
       const [delta, base] = await Promise.all([
         get<{ status: string }>(gh, `repos/${repo}/compare/${seen.head}...${pull.head.sha}`).catch(() => ({ status: 'unknown' })),
@@ -175,6 +224,7 @@ export async function findDue(gh: Gh, profile: Profile, state: OrgState, me: str
       const s = pushScope(seen, { compareStatus: delta.status, mergeBase: base?.merge_base_commit.sha ?? '', patchId: patchId(fileList) });
       if (s === 'skip') return void rebased.push({ pr: key, head: pull.head.sha, mergeBase: base?.merge_base_commit.sha });
       scope = s;
+      bases = { ...(seen.mergeBase ? { seenMergeBase: seen.mergeBase } : {}), ...(base ? { mergeBase: base.merge_base_commit.sha } : {}) };
     }
     const commit = await get<{ commit: { committer: { date: string } } }>(gh, `repos/${repo}/commits/${pull.head.sha}`);
     const pushedAt = new Date(commit.commit.committer.date);
@@ -191,6 +241,7 @@ export async function findDue(gh: Gh, profile: Profile, state: OrgState, me: str
       threads,
       scope,
       ...(scope === 'incremental' && seen ? { since: seen.head } : {}),
+      ...bases,
     });
   }
 }

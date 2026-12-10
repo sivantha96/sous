@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { codeLinks, hasTestingNotes, plan } from '../src/plan.ts';
+import { codeLinks, hasTestingNotes, MAX_FILES, plan } from '../src/plan.ts';
 
 const f = (filename: string, additions = 10, deletions = 0) => ({ filename, additions, deletions });
 
@@ -57,4 +57,32 @@ test("file-name words count as triggers, whole words only, and a plain or bold t
   assert.ok(plan([f('src/seeders/20260101-backfill.ts', 30)], { stacked: false, orgRules: false }).drivers.includes('database or migrations'));
   assert.ok(!plan([f('src/tokenizer.ts', 30)], { stacked: false, orgRules: false }).drivers.includes('auth, tenancy or money'));
   for (const body of ['How it was tested\n- ran it', '**Testing:**\n- ran it']) assert.ok(hasTestingNotes(body), body);
+});
+
+test('a whole-file deletion ranks after every file that still exists, tests included', () => {
+  const p = plan(
+    [
+      { filename: 'apps/x/src/auth.service.ts', status: 'removed', additions: 0, deletions: 254 },
+      { filename: 'tooling/scripts/put-secret.mjs', status: 'modified', additions: 12, deletions: 30 },
+      { filename: 'tooling/scripts/lib.test.mjs', status: 'modified', additions: 5, deletions: 0 },
+    ],
+    { stacked: false, orgRules: false },
+  );
+  assert.deepEqual(p.order, ['tooling/scripts/put-secret.mjs', 'tooling/scripts/lib.test.mjs', 'apps/x/src/auth.service.ts']);
+});
+
+test('a PR is too large past 20,000 changed lines outside tests; test lines never make it so', () => {
+  const opts = { stacked: false, orgRules: false };
+  assert.equal(plan([f('vendor/lib.js', 20_001)], opts).tooLarge, true);
+  assert.equal(plan([f('vendor/lib.js', 20_000)], opts).tooLarge, false);
+  assert.equal(plan([f('src/a.test.ts', 26_000), f('src/a.ts', 74)], opts).tooLarge, false);
+});
+
+test("files past the cap are listed, and files carried from an earlier cap come right after this run's own", () => {
+  const many = Array.from({ length: MAX_FILES + 2 }, (_, i) => f(`src/f${String(i).padStart(2, '0')}.ts`, 100 - i));
+  const p = plan(many, { stacked: false, orgRules: false });
+  assert.deepEqual(p.capped, ['src/f40.ts', 'src/f41.ts']);
+  assert.deepEqual(plan([f('src/a.ts')], { stacked: false, orgRules: false }).capped, []);
+  const carried = plan([f('src/payments/old.ts', 500), f('src/new.test.ts', 3), f('src/new.ts', 3)], { stacked: false, orgRules: false, carried: ['src/payments/old.ts'] });
+  assert.deepEqual(carried.order, ['src/new.ts', 'src/new.test.ts', 'src/payments/old.ts']);
 });

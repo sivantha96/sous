@@ -58,3 +58,14 @@ test('one review per PR: a second session is refused until the first releases or
   assert.ok(takePrLock('o', 'o/r#1', 'b', t0).ok);
   assert.ok(takePrLock('o', 'o/r#1', 'c', new Date(t0.getTime() + LOCK_MINUTES * 60_000)).ok, 'a dead session frees the PR');
 });
+
+test('a request you already answered still counts as asked; one that was withdrawn does not', async () => {
+  const { askedEver } = await import('../src/state.ts');
+  const teams = [{ slug: 'platform', organization: { login: 'Acme' } }];
+  const asked = { event: 'review_requested', requested_team: { slug: 'Platform' } };
+  assert.equal(askedEver([asked], 'me', 'acme', teams), true);
+  assert.equal(askedEver([asked, { event: 'review_request_removed', requested_team: { slug: 'platform' } }], 'me', 'acme', teams), false);
+  assert.equal(askedEver([asked], 'me', 'acme', [{ slug: 'platform', organization: { login: 'other' } }]), false, "another org's team of the same name");
+  assert.equal(askedEver([{ event: 'review_requested', requested_reviewer: { login: 'Me' } }, { event: 'reviewed' }], 'me', 'acme', []), true);
+  assert.equal(askedEver([], 'me', 'acme', teams), false);
+});

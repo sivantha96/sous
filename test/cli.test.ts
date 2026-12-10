@@ -209,3 +209,93 @@ test('mark records the patch and the merge base, so a later push that leaves the
   assert.equal(pushScope(seen, { compareStatus: 'diverged', mergeBase: 'd'.repeat(40), patchId: patchId(files) }), 'skip');
   assert.equal(pushScope(seen, { compareStatus: 'ahead', mergeBase: 'c'.repeat(40), patchId: 'other' }), 'incremental');
 });
+
+/** A cached clone for o/r: `main` with a.ts and b.ts, and a PR head that changes a.ts only. Returns the head sha. */
+const cloneWithPr = (c: ReturnType<typeof cli>): string => {
+  const dir = join(c.home, 'cache', 'o', 'r');
+  mkdirSync(dir, { recursive: true });
+  const git = (...a: string[]) => spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd: dir, encoding: 'utf8' });
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(dir, 'a.ts'), 'one\n');
+  writeFileSync(join(dir, 'b.ts'), 'two\n');
+  git('add', '-A');
+  git('commit', '-qm', 'base');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git('checkout', '-q', '-b', 'pr');
+  writeFileSync(join(dir, 'a.ts'), 'one changed\n');
+  git('commit', '-qam', 'head');
+  return git('rev-parse', 'HEAD').stdout.trim();
+};
+const planRoutes = (head: string, files: unknown[]) => ({ 'repos/o/r/pulls/1': { body: '', base: { ref: 'main' }, head: { sha: head, repo: { default_branch: 'main' } } }, 'repos/o/r/pulls/1/files': files });
+
+test('plan leaves out files the base tip already has, names files GitHub serves no patch for, and logs a too-large PR as skipped', () => {
+  const c = cli();
+  const head = cloneWithPr(c);
+  const files = [
+    { filename: 'a.ts', status: 'modified', additions: 1, deletions: 1, patch: '@@' },
+    { filename: 'b.ts', status: 'modified', additions: 30, deletions: 0, patch: '@@' },
+    { filename: 'big.json', status: 'added', additions: 867, deletions: 0 },
+    { filename: 'moved.ts', status: 'renamed', additions: 0, deletions: 0 },
+  ];
+  const r = c.run(['plan', 'o', 'o/r', '1'], planRoutes(head, files));
+  assert.equal(r.code, 0, r.err);
+  // b.ts is in GitHub's list (a squash-merged parent's file) but the head has the base tip's copy.
+  assert.deepEqual(r.json().alreadyOnBase, ['b.ts', 'big.json', 'moved.ts']);
+  assert.deepEqual(r.json().order, ['a.ts']);
+  assert.deepEqual(r.json().noPatch, ['big.json']);
+  assert.equal(r.json().tooLarge, false);
+  assert.deepEqual(c.events(), []);
+  const huge = cli();
+  const big = huge.run(['plan', 'o', 'o/r', '1'], planRoutes('f'.repeat(40), [{ filename: 'vendor/lib.js', status: 'added', additions: 30_000, deletions: 0, patch: '@@' }]));
+  assert.equal(big.json().tooLarge, true);
+  assert.equal(big.json().alreadyOnBase, undefined, "no clone: GitHub's list is kept");
+  assert.deepEqual(huge.events().map((e) => [e.type, e.pr, e.why.slice(0, 10)]), [['skipped', 'o/r#1', 'too large:']]);
+});
+
+test("plan records the files past the cap, and the PR's next incremental plan carries the ones still in its diff", () => {
+  const c = cli();
+  const file = (i: number) => ({ filename: `src/f${String(i).padStart(2, '0')}.ts`, status: 'modified', additions: 100 - i, deletions: 0, patch: '@@' });
+  const all = Array.from({ length: 42 }, (_, i) => file(i));
+  const [a, b, d] = ['a', 'b', 'd'].map((x) => x.repeat(40)) as [string, string, string];
+  const first = c.run(['plan', 'o', 'o/r', '1'], planRoutes(a, all));
+  assert.deepEqual(first.json().capped, ['src/f40.ts', 'src/f41.ts']);
+  // The next push changes f00 only; f41 was reverted out of the PR since.
+  const next = c.run(['plan', 'o', 'o/r', '1', '--since', a], { ...planRoutes(b, all.slice(0, 41)), [`repos/o/r/compare/${a}...${b}`]: { files: [file(0)] } });
+  assert.equal(next.code, 0, next.err);
+  assert.deepEqual(next.json().order, ['src/f00.ts', 'src/f40.ts']);
+  assert.deepEqual(next.json().carried, ['src/f40.ts']);
+  const again = c.run(['plan', 'o', 'o/r', '1', '--since', a], { ...planRoutes(b, all.slice(0, 41)), [`repos/o/r/compare/${a}...${b}`]: { files: [file(0)] } });
+  assert.deepEqual(again.json().carried, ['src/f40.ts'], 'planning the same head twice carries the same files');
+  const later = c.run(['plan', 'o', 'o/r', '1', '--since', b], { ...planRoutes(d, all.slice(0, 41)), [`repos/o/r/compare/${b}...${d}`]: { files: [file(1)] } });
+  assert.equal(later.json().carried, undefined, 'read once, never carried again');
+});
+
+test('due --org takes the org name in any case and uses the spelling in config', () => {
+  const c = cli('Acme-Inc');
+  writeFileSync(join(c.home, 'config.json'), JSON.stringify({ orgs: ['Acme-Inc'] }));
+  const r = c.run(['due', '--org', 'acme-inc'], { user: { login: 'me' }, 'search/issues': [] });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json().orgs[0].org, 'Acme-Inc');
+  const other = c.run(['due', '--org', 'other'], {});
+  assert.equal(other.code, 1);
+  assert.match(other.err, /other is not a watched org/);
+});
+
+test('post takes a PR whose request for one of your teams you already answered, and still refuses one that never asked', () => {
+  const c = cli();
+  writeFileSync(join(c.home, 'config.json'), JSON.stringify({ orgs: ['o'] }));
+  const draft = join(c.home, 'd.json');
+  writeFileSync(draft, JSON.stringify({ org: 'o', repo: 'o/r', number: 1, head: 'a'.repeat(40), findings: [] }));
+  const routes = (timeline: unknown[]) => ({
+    user: { login: 'me' },
+    'repos/o/r/pulls/1/reviews': [],
+    'repos/o/r/pulls/1/files': [],
+    'repos/o/r/pulls/1': { base: { ref: 'main' }, head: { sha: 'a'.repeat(40) }, state: 'open', user: { login: 'author' } },
+    'repos/o/r/pulls/1/requested_reviewers': { users: [], teams: [] },
+    'user/teams': [{ slug: 'platform', organization: { login: 'o' } }],
+    'repos/o/r/issues/1/timeline': timeline,
+  });
+  assert.match(c.run(['post', draft], routes([])).err, /never asked for your review/);
+  // Past the asked check: the next refusal is the missing clone.
+  assert.match(c.run(['post', draft], routes([{ event: 'review_requested', requested_team: { slug: 'platform' } }])).err, /no clone at/);
+});
