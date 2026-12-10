@@ -523,7 +523,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const parts = [`# ${clean(pull.title)}`, `Labels: ${pull.labels.map((l) => l.name).join(', ') || 'none'}`, clean(pull.body) || '(no description)'];
     for (const [heading, items] of sources) {
       const shown = items.filter(keep);
-      if (shown.length) parts.push(`## ${heading}`, ...shown.map((c) => `- ${c.user?.login ?? 'ghost'}${c.path ? ` on ${c.path}:${c.line ?? '?'}` : ''}${hasMarker(c.body) ? ' (Sous)' : ''}: ${clean(lean(c)).replace(/\n/g, '\n  ')}`));
+      if (shown.length) parts.push(`## ${heading}`, ...shown.map((c) => `- ${c.id ? `[${c.id}${c.in_reply_to_id ? ` reply to ${c.in_reply_to_id}` : ''}] ` : ''}${c.user?.login ?? 'ghost'}${c.path ? ` on ${c.path}:${c.line ?? '?'}` : ''}${hasMarker(c.body) ? ' (Sous)' : ''}: ${clean(lean(c)).replace(/\n/g, '\n  ')}`));
     }
     if (boilerplate) parts.push(`Bot boilerplate removed: ${boilerplate} collapsed block(s).`);
     parts.push(`Hidden content removed: ${removed} item(s).`);
@@ -776,9 +776,15 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
           .map((f) => join(dirname(resolve(verifiedFile)), f));
     if (lensFiles.length === 0) throw new Error(`no lens files next to ${verifiedFile}`);
     const invalidJson: string[] = [];
+    // A lens that never wrote its file is not a parse error: it goes back to Write, not to fix its JSON.
+    const missingFile: string[] = [];
     const lensNames: string[] = [];
     const ids = lensFiles
       .flatMap((f) => {
+        if (!existsSync(f)) {
+          missingFile.push(f);
+          return [];
+        }
         try {
           const lens = JSON.parse(readFileSync(f, 'utf8')) as { lens?: string; candidates?: { id?: string }[] };
           if (lens.lens) lensNames.push(lens.lens);
@@ -802,8 +808,8 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const missing = [...new Set([...missingDecisions(ids, verified), ...noCounterEvidence, ...[...outsideRepo, ...outsideDiff].map((o) => o.split(' ')[0]!)])];
     // Two files with one lens name (round two saved as `breaker`) means one overwrote or shadows the other.
     const duplicateLens = [...new Set(lensNames.filter((l, i) => lensNames.indexOf(l) !== i))];
-    print({ candidates: ids.length, missing, decidedTwice: decidedTwice(ids, verified), noCounterEvidence, outsideRepo, ...(diff ? { outsideDiff } : {}), ...(unshown.length ? { unshown } : {}), invalidJson, duplicateLens });
-    return missing.length || invalidJson.length || duplicateLens.length ? 1 : 0;
+    print({ candidates: ids.length, missing, decidedTwice: decidedTwice(ids, verified), noCounterEvidence, outsideRepo, ...(diff ? { outsideDiff } : {}), ...(unshown.length ? { unshown } : {}), invalidJson, missingFile, duplicateLens });
+    return missing.length || invalidJson.length || missingFile.length || duplicateLens.length ? 1 : 0;
   },
 
   /** Replies in a thread Sous started. Never in a thread you or anyone else started. */

@@ -318,3 +318,32 @@ test('post takes a PR whose request for one of your teams you already answered, 
   // Past the asked check: the next refusal is the missing clone.
   assert.match(c.run(['post', draft], routes([{ event: 'review_requested', requested_team: { slug: 'platform' } }])).err, /no clone at/);
 });
+
+test('decisions names a lens file that was never written apart from one that does not parse', () => {
+  const c = cli();
+  const good = join(c.home, 'good.json');
+  const gone = join(c.home, 'gone.json');
+  const verified = join(c.home, 'verified.json');
+  writeFileSync(good, JSON.stringify({ candidates: [{ id: 'a' }] }));
+  writeFileSync(verified, JSON.stringify({ kept: [{ id: 'a', counterEvidence: [{}] }], dropped: [] }));
+  const r = c.run(['decisions', verified, good, gone]);
+  assert.equal(r.code, 1);
+  assert.deepEqual(r.json().missingFile, [gone]);
+  assert.deepEqual(r.json().invalidJson, []);
+});
+
+test('prtext prints each comment id, and a reply names the comment it answers', () => {
+  const c = cli();
+  const r = c.run(['prtext', 'o', 'o/r', '1'], {
+    'repos/o/r/pulls/1': { title: 'Add a thing', body: 'Why.', labels: [] },
+    'repos/o/r/issues/1/comments': [],
+    'repos/o/r/pulls/1/reviews': [],
+    'repos/o/r/pulls/1/comments': [
+      { id: 7, user: { login: 'sam' }, path: 'a.ts', line: 3, body: 'First point.', created_at: '2026-01-01T00:00:00Z' },
+      { id: 8, in_reply_to_id: 7, user: { login: 'kim' }, path: 'a.ts', line: 3, body: 'Fixed.', created_at: '2026-01-01T00:01:00Z' },
+    ],
+  });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^- \[7\] sam on a\.ts:3: First point\.$/m);
+  assert.match(r.out, /^- \[8 reply to 7\] kim on a\.ts:3: Fixed\.$/m);
+});
