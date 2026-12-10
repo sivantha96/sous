@@ -1,3 +1,4 @@
+import { INVISIBLE } from './hidden.ts';
 import { findSecrets } from './published.ts';
 
 /** `suggestion` is the lowest tier: kept in eval drafts, posted only when the org turns it on. */
@@ -53,7 +54,10 @@ const BANNED: [RegExp, string][] = [
 ];
 
 export function lintText(text: string): string[] {
-  return [...BANNED.filter(([re]) => re.test(text)).map(([, what]) => what), ...findSecrets(text).map((s) => `${s} in text: cite where it is, never the value`)];
+  // A zero-width, bidi or BOM character renders as nothing: a quote of one must stay the escape the file has.
+  // A fresh RegExp, because INVISIBLE is global and `.test` on a global regex keeps `lastIndex` between calls.
+  const invisible = new RegExp(INVISIBLE.source).test(text) ? ['invisible character (zero-width, bidi or BOM): write it as an escape such as \\uFEFF'] : [];
+  return [...BANNED.filter(([re]) => re.test(text)).map(([, what]) => what), ...invisible, ...findSecrets(text).map((s) => `${s} in text: cite where it is, never the value`)];
 }
 
 export function lintFinding(f: Finding): string[] {

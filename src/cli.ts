@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join, matchesGlob } from 'node:path';
+import { basename, dirname, join, matchesGlob, resolve, sep } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 import { isPaused, loadConfig, loadProfile, saveConfig, saveProfile, type Config, type Profile } from './config.ts';
 import { checkOutbound, ensureCanaries, otherOrgTerms } from './outbound.ts';
@@ -14,7 +14,7 @@ import { pollGate } from './gate.ts';
 import { get, getAll, ghFor, send, whoami } from './gh.ts';
 import { appendLine, focusPath, meDir, orgDir, readJson, sousHome, writeJson } from './home.ts';
 import { buildDenylist, findLeaks } from './leak.ts';
-import { applyCorrections, decidedTwice, isDuplicate, missingDecisions, verifyEvidence, type Correction } from './evidence.ts';
+import { applyCorrections, decidedTwice, diffFileLines, isDuplicate, missingDecisions, unshownCites, verifyEvidence, type Correction } from './evidence.ts';
 import { assertHead, buildReview, dismissOwn, hasMarker, LintError, marker, openQuestions, postReview, signed, type Draft } from './post.ts';
 import { commitAt, gateFails, lensRecall, meanTotals, parseAiReview, scoreCase, totals, type Case, type Gold, type Totals } from './replay.ts';
 import { assertOwnThread, reviewThreads, sousHasLastWord, threadIdFor, type PrComment } from './threads.ts';
@@ -443,8 +443,13 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     }
     const files = (await getAll<{ filename: string }>(gh, `repos/${repo}/pulls/${n}/files?per_page=100`)).map((f) => f.filename);
     const req = await get<{ users: { login: string }[]; teams: { slug: string }[] }>(gh, `repos/${repo}/pulls/${n}/requested_reviewers`);
-    const reviewers = (await getAll<{ user: { login: string } | null }>(gh, `repos/${repo}/pulls/${n}/reviews?per_page=100`)).flatMap((r) => (r.user ? [r.user.login] : []));
-    print({ codeowners: source, unowned: unownedChanges(parseCodeowners(text), files, { users: [...req.users.map((u) => u.login), ...reviewers], teams: req.teams.map((t) => t.slug) }) });
+    const reviewers = (await getAll<{ user: { login: string } | null; state?: string }>(gh, `repos/${repo}/pulls/${n}/reviews?per_page=100`)).flatMap((r) => (r.user && r.state !== 'PENDING' ? [r.user.login] : []));
+    const me = await whoami(gh);
+    // GitHub drops a team from the request once one of its members reviews. Sous can read only its own account's teams.
+    const myTeams = reviewers.some((u) => u.toLowerCase() === me.toLowerCase())
+      ? (await getAll<{ slug: string; organization: { login: string } }>(gh, 'user/teams?per_page=100')).filter((t) => t.organization.login.toLowerCase() === repo.split('/')[0]!.toLowerCase()).map((t) => t.slug)
+      : [];
+    print({ codeowners: source, unowned: unownedChanges(parseCodeowners(text), files, { users: [...req.users.map((u) => u.login), ...reviewers], teams: [...req.teams.map((t) => t.slug), ...myTeams] }) });
     return 0;
   },
 
@@ -465,10 +470,12 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
    * gatherer's `.pr-text.md`. Replay passes --before and --exclude so the answers stay out.
    */
   async prtext(args) {
-    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { before: { type: 'string' }, exclude: { type: 'string' }, json: { type: 'boolean' } } });
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { before: { type: 'string' }, exclude: { type: 'string' }, json: { type: 'boolean' }, out: { type: 'string' } } });
     const [org, rawRepo, n] = positionals;
     const repo = rawRepo && org ? repoArg(org, rawRepo) : rawRepo;
-    if (!org || !repo || !n) throw new Error('usage: sous prtext <org> <owner/repo> <number> [--before <iso>] [--exclude <login>]');
+    if (!org || !repo || !n) throw new Error('usage: sous prtext <org> <owner/repo> <number> [--before <iso>] [--exclude <login>] [--out <file in the org drafts folder>]');
+    const drafts = join(orgDir(org), 'drafts');
+    if (values.out !== undefined && !resolve(values.out).startsWith(`${resolve(drafts)}${sep}`)) throw new Error(`--out must be a file in ${drafts}`);
     const gh = await ghFor(loadProfile(org).ghAccount);
     type C = { id?: number; in_reply_to_id?: number; state?: string; updated_at?: string; reactions?: { total_count: number }; user: { login: string } | null; body: string | null; created_at?: string; submitted_at?: string; path?: string; line?: number | null };
     const pull = await get<{ title: string; body: string | null; labels: { name: string }[] }>(gh, `repos/${repo}/pulls/${n}`);
@@ -497,7 +504,13 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       if (shown.length) parts.push(`## ${heading}`, ...shown.map((c) => `- ${c.user?.login ?? 'ghost'}${c.path ? ` on ${c.path}:${c.line ?? '?'}` : ''}${hasMarker(c.body) ? ' (Sous)' : ''}: ${clean(c.body).replace(/\n/g, '\n  ')}`));
     }
     parts.push(`Hidden content removed: ${removed} item(s).`);
-    console.log(parts.join('\n\n'));
+    const text = parts.join('\n\n');
+    if (values.out !== undefined) {
+      // The gatherer's pr-text file, written here so no agent retypes hundreds of lines of it.
+      mkdirSync(drafts, { recursive: true });
+      writeFileSync(resolve(values.out), `${text}\n`);
+      print({ file: resolve(values.out), lines: text.split('\n').length, hiddenRemoved: removed });
+    } else console.log(text);
     return 0;
   },
 
@@ -511,6 +524,14 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const [file] = positionals;
     if (!file) throw new Error('usage: sous post <draft.json> [--repair <corrections.json>]');
     const draft = JSON.parse(readFileSync(file, 'utf8')) as Draft & { repaired?: boolean };
+    // A review whose verifier kept a major gets the adversarial round before it posts. Checked only when the
+    // verifier's file sits beside the draft, as it does for every real review: a hand-made draft or an eval's has none.
+    const stem = join(dirname(file), `${draft.repo.split('/')[1]}-${draft.number}-${draft.head.slice(0, 12)}`);
+    if (existsSync(`${stem}.verified.json`) && !existsSync(`${stem}.lens-breaker2.json`) && (readJson<{ kept?: { severity?: string }[] }>(`${stem}.verified.json`, {}).kept ?? []).some((k) => k.severity === 'major')) {
+      const problems = ['the verifier kept a major and the adversarial round (review.md step 5a) has not run for this head: run it, then post'];
+      logEvent(draft.org, 'lint-refused', { pr: prKey(draft.repo, draft.number), problems });
+      throw new LintError(problems);
+    }
     const config = loadConfig();
     const profile = loadProfile(draft.org);
     const pending = isPaused(config, draft.org) || profile.postingMode === 'draft';
@@ -718,8 +739,18 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
   },
 
   async decisions(args) {
-    const [verifiedFile, ...lensFiles] = args;
-    if (!verifiedFile || lensFiles.length === 0) throw new Error('usage: sous decisions <verified.json> <lens.json...>');
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { diff: { type: 'string' } } });
+    const [verifiedFile, ...given] = positionals;
+    if (!verifiedFile) throw new Error('usage: sous decisions <verified.json> [lens.json...] [--diff <checkout diff file>]');
+    // With no lens file named, every `<stem>.lens-*.json` beside the verified file: the lead never globs or `cd`s for them.
+    const prefix = `${basename(verifiedFile).replace(/\.verified\.json$/, '')}.lens-`;
+    const lensFiles = given.length
+      ? given
+      : readdirSync(dirname(resolve(verifiedFile)))
+          .filter((f) => f.startsWith(prefix) && f.endsWith('.json'))
+          .sort()
+          .map((f) => join(dirname(resolve(verifiedFile)), f));
+    if (lensFiles.length === 0) throw new Error(`no lens files next to ${verifiedFile}`);
     const invalidJson: string[] = [];
     const lensNames: string[] = [];
     const ids = lensFiles
@@ -734,15 +765,20 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
         }
       })
       .map((c, i) => c.id ?? `missing-id-${i}`);
-    const verified = JSON.parse(readFileSync(verifiedFile, 'utf8')) as { kept?: { id?: string; merged?: string[]; counterEvidence?: unknown[] }[]; dropped?: { id?: string }[] };
+    const verified = JSON.parse(readFileSync(verifiedFile, 'utf8')) as { kept?: { id?: string; merged?: string[]; counterEvidence?: unknown[]; path?: string; line?: number; side?: 'RIGHT' | 'LEFT'; verified?: string }[]; dropped?: { id?: string }[] };
+    // An anchor outside the diff is refused by `sous post` only after the writer ran: catch it here, where the verifier's one resend can fix it.
+    const diff = values.diff ? diffFileLines(readFileSync(values.diff, 'utf8')) : null;
+    const outsideDiff = diff ? (verified.kept ?? []).filter((k) => k.path && k.line && !diff.get(k.path)?.[k.side ?? 'RIGHT'].has(k.line)).map((k) => `${k.id ?? '?'} ${k.path}:${k.line}`) : [];
+    // A warning only: what the verifier read to confirm a path but left out of the quotes.
+    const unshown = (verified.kept ?? []).flatMap((k) => unshownCites(k as Parameters<typeof unshownCites>[0]).map((c) => `${k.id ?? '?'} ${c}`));
     const noCounterEvidence = (verified.kept ?? []).filter((k) => !k.counterEvidence?.length).map((k) => k.id ?? '?');
     // `sous post` quotes only repo files: a context file, PR text or memory path is refused there.
     const outsideRepo = (verified.kept ?? []).flatMap((k) => [...((k as { evidence?: { path?: string }[] }).evidence ?? []), ...((k.counterEvidence ?? []) as { path?: string }[])].filter((q) => q.path && (q.path.startsWith('/') || q.path.startsWith('~') || q.path.includes('.sous/'))).map((q) => `${k.id ?? '?'} ${q.path}`));
     // Listed in `missing` too, so the one resend the review already makes covers them.
-    const missing = [...new Set([...missingDecisions(ids, verified), ...noCounterEvidence, ...outsideRepo.map((o) => o.split(' ')[0]!)])];
+    const missing = [...new Set([...missingDecisions(ids, verified), ...noCounterEvidence, ...[...outsideRepo, ...outsideDiff].map((o) => o.split(' ')[0]!)])];
     // Two files with one lens name (round two saved as `breaker`) means one overwrote or shadows the other.
     const duplicateLens = [...new Set(lensNames.filter((l, i) => lensNames.indexOf(l) !== i))];
-    print({ candidates: ids.length, missing, decidedTwice: decidedTwice(ids, verified), noCounterEvidence, outsideRepo, invalidJson, duplicateLens });
+    print({ candidates: ids.length, missing, decidedTwice: decidedTwice(ids, verified), noCounterEvidence, outsideRepo, ...(diff ? { outsideDiff } : {}), ...(unshown.length ? { unshown } : {}), invalidJson, duplicateLens });
     return missing.length || invalidJson.length || duplicateLens.length ? 1 : 0;
   },
 
@@ -815,7 +851,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const env = { ...process.env, GH_TOKEN: token.trim() };
     const [owner, own] = repo.split('/');
     const root = join(sousHome(), 'cache', owner!);
-    const out: { repo: string; matches?: string[]; error?: string }[] = [];
+    const out: { repo: string; matches?: string[]; error?: string; source?: 'search' }[] = [];
     for (const name of existsSync(root) ? readdirSync(root) : []) {
       const clone = join(root, name);
       if (name.toLowerCase() === own!.toLowerCase() || !existsSync(join(clone, '.git'))) continue;
@@ -831,6 +867,21 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
         out.push({ repo: `${owner}/${name}`, error: (e as Error).message.split('\n')[0]!.slice(0, 200) });
       }
     }
+    // The org's other repos, cloned or not: GitHub code search, once per name, run here because an agent's own search is refused.
+    const found = new Map<string, Set<string>>();
+    for (const name of names) {
+      try {
+        const r = await run('gh', ['search', 'code', name, '--owner', owner!, '--json', 'repository,path', '--limit', '50'], { env, maxBuffer: 16 * 1024 * 1024 });
+        for (const hit of JSON.parse(r.stdout) as { repository: { nameWithOwner: string }; path: string }[]) {
+          if (hit.repository.nameWithOwner.toLowerCase() === repo.toLowerCase()) continue;
+          found.set(hit.repository.nameWithOwner, (found.get(hit.repository.nameWithOwner) ?? new Set()).add(hit.path));
+        }
+      } catch (e) {
+        // A failed search is not established, never "no match".
+        out.push({ repo: `${owner}/*`, source: 'search', error: `${name}: ${((e as { stderr?: string }).stderr || (e as Error).message).trim().split('\n')[0]!.slice(0, 200)}` });
+      }
+    }
+    for (const [name, paths] of found) out.push({ repo: name, matches: [...paths].sort(), source: 'search' });
     print(out);
     return 0;
   },

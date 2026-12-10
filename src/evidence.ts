@@ -84,6 +84,11 @@ export function verifyEvidence(findings: Finding[], ctx: EvidenceContext): { fin
     }
     const at = locate(lines, q.line, q.quote);
     if (at === null) {
+      // Evidence cited by a line of the .diff file, or miscounted by more than the slack: a quote the whole
+      // file holds on exactly one line is the line that was meant. An anchor never moves this far.
+      const text = q.quote.trim();
+      const hits = what === 'anchor' || !text ? [] : lines.flatMap((l, i) => (l.includes(text) ? [i + 1] : []));
+      if (hits.length === 1) return { ...q, path, line: hits[0]! };
       problems.push({ index, problem: `${what} ${path}:${q.line}: quote not found within ${QUOTE_SLACK} lines (or found twice)` });
       return { ...q, path };
     }
@@ -102,15 +107,51 @@ export function verifyEvidence(findings: Finding[], ctx: EvidenceContext): { fin
       const fixed = fixQuote({ path, line, quote: f.quote, side }, index, 'anchor');
       ({ path, line } = fixed);
     }
-    if (!anchors.get(path)?.[side].has(line)) problems.push({ index, problem: `${path}:${line}: not a ${side === 'LEFT' ? 'removed or kept' : 'added or kept'} line of the diff; GitHub would reject the whole review` });
+    if (!anchors.get(path)?.[side].has(line)) {
+      const noPatch = ctx.files.some((x) => x.filename === path && x.patch === undefined);
+      problems.push({
+        index,
+        problem: noPatch
+          ? `${path}:${line}: GitHub serves no patch for this file (too large or binary), so no line of it takes an inline comment; anchor on the same point in another changed file, or drop it`
+          : `${path}:${line}: not a ${side === 'LEFT' ? 'removed or kept' : 'added or kept'} line of the diff; GitHub would reject the whole review`,
+      });
+    }
     const evidence = (f.evidence ?? []).map((q) => fixQuote(q, index, 'evidence'));
     if (!f.counterEvidence?.length) problems.push({ index, problem: `${path}:${line}: no counter-evidence (the guard, caller or test checked while trying to refute it)` });
     const counterEvidence = (f.counterEvidence ?? []).map((q) => fixQuote(q, index, 'counter-evidence'));
+    const wrong = wrongSection(`${f.body}\n${f.fix ?? ''}`, evidence, ctx.read);
+    if (wrong) problems.push({ index, problem: wrong });
     const out = { ...f, path, line, evidence, counterEvidence };
     if (startLine === undefined) delete out.startLine;
     return out;
   });
   return { findings: out, problems };
+}
+
+const SECTION = /^#{1,6}\s+(\d+(?:\.\d+)*[a-z]?)[.\s]/;
+
+/**
+ * A finding that cites a numbered doc section (`§3.3`) while every evidence line it quotes from a Markdown
+ * file sits under another numbered heading. A cite of a parent section (`§3` for a line under 3.11) stands.
+ */
+function wrongSection(text: string, evidence: Quote[], read: EvidenceContext['read']): string | null {
+  const cited = [...text.matchAll(/§\s?(\d+(?:\.\d+)*[a-z]?)/g)].map((m) => m[1]!);
+  if (!cited.length) return null;
+  const under: { q: Quote; section: string }[] = [];
+  for (const q of evidence) {
+    if (!/\.mdx?$/i.test(q.path)) continue;
+    const lines = read(q.side ?? 'RIGHT', q.path);
+    for (let l = Math.min(q.line, lines?.length ?? 0); l >= 1; l--) {
+      const section = SECTION.exec(lines![l - 1]!)?.[1];
+      if (section) {
+        under.push({ q, section });
+        break;
+      }
+    }
+  }
+  if (!under.length || under.some((u) => cited.some((c) => u.section === c || u.section.startsWith(`${c}.`)))) return null;
+  const { q, section } = under[0]!;
+  return `${q.path}:${q.line} is under §${section}, but the finding cites §${cited[0]}`;
 }
 
 /** The only fields a repair may change. Anything else in a correction is ignored. */
@@ -177,4 +218,23 @@ export function missingDecisions(candidateIds: string[], verified: Verified): st
 export function decidedTwice(candidateIds: string[], verified: Verified): string[] {
   const decided = decisionCounts(verified);
   return candidateIds.filter((id) => (decided.get(id) ?? 0) > 1);
+}
+
+/** The files of a `git diff` output with their line sets per side, for checking an anchor before the writer runs. */
+export function diffFileLines(diff: string): Map<string, ReturnType<typeof diffLines>> {
+  const out = new Map<string, ReturnType<typeof diffLines>>();
+  for (const part of diff.split(/^(?=diff --git )/m)) {
+    const name = /^diff --git a\/.+? b\/(.+)$/m.exec(part)?.[1];
+    // Without the part's last newline, which `diffLines` would count as one more kept line.
+    if (name) out.set(name, diffLines(part.replace(/\n$/, '')));
+  }
+  return out;
+}
+
+/** `path:line` cites in a verifier's `verified` note that none of the finding's quotes show: the reader of the comment can't check them. */
+export function unshownCites(kept: { verified?: string; path?: string; line?: number; evidence?: { path?: string; line?: number }[]; counterEvidence?: { path?: string; line?: number }[] }): string[] {
+  const shown = [{ path: kept.path, line: kept.line }, ...(kept.evidence ?? []), ...(kept.counterEvidence ?? [])].filter((q) => q.path && q.line);
+  const same = (a: string, b: string) => a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
+  const cites = [...(kept.verified ?? '').matchAll(/([\w@.\/\[\]()-]+\.[A-Za-z]\w*):(\d+)/g)].map((m) => ({ path: m[1]!, line: Number(m[2]) }));
+  return [...new Set(cites.filter((c) => !shown.some((q) => same(q.path!, c.path) && Math.abs(q.line! - c.line) <= QUOTE_SLACK)).map((c) => `${c.path}:${c.line}`))];
 }

@@ -4,7 +4,7 @@
  * an issue. In code, bidi controls can make a line read differently from how it runs, so the diff's
  * are reported as findings rather than removed.
  */
-const INVISIBLE = /[​-‏‪-‮⁠-⁤⁦-⁩﻿]/g;
+export const INVISIBLE = /[​-‏‪-‮⁠-⁤⁦-⁩﻿]/g;
 const BIDI = /[‪-‮⁦-⁩]/;
 const HTML_COMMENT = /<!--(?! sous:[0-9a-f]+ -->)[\s\S]*?-->/g;
 

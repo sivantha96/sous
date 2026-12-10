@@ -1,0 +1,108 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { cli } from './cli-harness.ts';
+
+const HEAD = 'a'.repeat(40);
+
+test('decisions reads the lens files beside the verified file, and with --diff lists a kept anchor outside the diff', () => {
+  const c = cli();
+  const dir = join(c.home, 'drafts');
+  mkdirSync(dir);
+  const at = (name: string) => join(dir, name);
+  const verified = at('r-1-abc.verified.json');
+  const kept = (line: number) => ({ kept: [{ id: 'a-1', path: 'b.ts', line, counterEvidence: [{ path: 'b.ts' }], verified: 'Read lib/c.ts:9.' }], dropped: [{ id: 'b-1' }] });
+  writeFileSync(verified, JSON.stringify(kept(11)));
+  assert.match(c.run(['decisions', verified]).err, /no lens files next to/);
+  writeFileSync(at('r-1-abc.lens-a.json'), JSON.stringify({ lens: 'a', candidates: [{ id: 'a-1' }] }));
+  writeFileSync(at('r-1-abc.lens-b.json'), JSON.stringify({ lens: 'b', candidates: [{ id: 'b-1' }] }));
+  // Another head's lens file is never read.
+  writeFileSync(at('r-1-def.lens-a.json'), JSON.stringify({ lens: 'a', candidates: [{ id: 'other-1' }] }));
+  const plain = c.run(['decisions', verified]);
+  assert.equal(plain.code, 0, plain.err);
+  assert.deepEqual([plain.json().candidates, plain.json().missing, plain.json().outsideDiff, plain.json().unshown], [2, [], undefined, ['a-1 lib/c.ts:9']]);
+  const diff = at('r-1-abc.diff');
+  writeFileSync(diff, 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,1 +1,1 @@\n-x\n+y\n');
+  const outside = c.run(['decisions', verified, '--diff', diff]);
+  assert.equal(outside.code, 1);
+  assert.deepEqual([outside.json().outsideDiff, outside.json().missing], [['a-1 b.ts:11'], ['a-1']]);
+  writeFileSync(diff, 'diff --git a/b.ts b/b.ts\n--- a/b.ts\n+++ b/b.ts\n@@ -10,1 +10,2 @@\n kept\n+added\n');
+  const inside = c.run(['decisions', verified, '--diff', diff]);
+  assert.deepEqual([inside.code, inside.json().outsideDiff], [0, []]);
+});
+
+test('post refuses a review whose verifier kept a major until the adversarial round has a file for that head', () => {
+  const c = cli();
+  const dir = join(c.home, 'drafts');
+  mkdirSync(dir);
+  const draft = join(dir, 'r-1-aaaaaaaaaaaa.draft.json');
+  writeFileSync(draft, JSON.stringify({ org: 'o', repo: 'o/r', number: 1, head: HEAD, findings: [] }));
+  const verified = join(dir, 'r-1-aaaaaaaaaaaa.verified.json');
+  writeFileSync(verified, JSON.stringify({ kept: [{ id: 'a-1', severity: 'major' }], dropped: [] }));
+  const refused = c.run(['post', draft]);
+  assert.equal(refused.code, 2);
+  assert.match(refused.err, /the adversarial round \(review\.md step 5a\) has not run for this head/);
+  assert.deepEqual(c.events().map((e) => [e.type, e.pr]), [['lint-refused', 'o/r#1']]);
+  assert.deepEqual(refused.calls, [], 'refused before any call to GitHub');
+  writeFileSync(join(dir, 'r-1-aaaaaaaaaaaa.lens-breaker2.json'), JSON.stringify({ lens: 'breaker2', candidates: [] }));
+  assert.doesNotMatch(c.run(['post', draft]).err, /adversarial round/);
+  // No major kept: nothing to wait for.
+  const minor = cli();
+  mkdirSync(join(minor.home, 'drafts'));
+  const d2 = join(minor.home, 'drafts', 'r-1-aaaaaaaaaaaa.draft.json');
+  writeFileSync(d2, JSON.stringify({ org: 'o', repo: 'o/r', number: 1, head: HEAD, findings: [] }));
+  writeFileSync(join(minor.home, 'drafts', 'r-1-aaaaaaaaaaaa.verified.json'), JSON.stringify({ kept: [{ id: 'a-1', severity: 'minor' }], dropped: [] }));
+  assert.doesNotMatch(minor.run(['post', d2]).err, /adversarial round/);
+});
+
+test('owners counts your own team as asked once you reviewed, since GitHub drops the team request then', () => {
+  const c = cli();
+  const clone = join(c.home, 'cache', 'o', 'r');
+  mkdirSync(join(clone, '.github'), { recursive: true });
+  const git = (...a: string[]) => spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd: clone, encoding: 'utf8' });
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(clone, '.github', 'CODEOWNERS'), '/lib/ @o/platform\n');
+  git('add', '-A');
+  git('commit', '-qm', 'base');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  const routes = (state: string) => ({
+    user: { login: 'me' },
+    'user/teams': [{ slug: 'platform', organization: { login: 'O' } }, { slug: 'elsewhere', organization: { login: 'other' } }],
+    'repos/o/r/pulls/1/files': [{ filename: 'lib/x.ts' }],
+    'repos/o/r/pulls/1/requested_reviewers': { users: [], teams: [] },
+    'repos/o/r/pulls/1/reviews': [{ user: { login: 'me' }, state }],
+  });
+  assert.deepEqual(c.run(['owners', 'o', 'o/r', '1', 'main'], routes('COMMENTED')).json(), { codeowners: '.github/CODEOWNERS', unowned: [] });
+  assert.deepEqual(c.run(['owners', 'o', 'o/r', '1', 'main'], routes('PENDING')).json().unowned, [{ path: 'lib/x.ts', owners: ['@o/platform'] }]);
+});
+
+test("grep adds the org's code search hits, leaves out the repo under review, and reports a failed search as an error", () => {
+  const c = cli();
+  const r = c.run(['grep', 'o', 'o/r', 'useThing'], { search: [{ repository: { nameWithOwner: 'o/other' }, path: 'src/b.ts' }, { repository: { nameWithOwner: 'o/other' }, path: 'src/a.ts' }, { repository: { nameWithOwner: 'o/R' }, path: 'src/own.ts' }] });
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.json(), [{ repo: 'o/other', matches: ['src/a.ts', 'src/b.ts'], source: 'search' }]);
+  assert.deepEqual(r.calls.at(-1), ['search', 'code', 'useThing', '--owner', 'o', '--json', 'repository,path', '--limit', '50']);
+  const failed = c.run(['grep', 'o', 'o/r', 'useThing'], {}).json();
+  assert.deepEqual([failed.length, failed[0].repo, failed[0].source, /^useThing: /.test(failed[0].error)], [1, 'o/*', 'search', true]);
+});
+
+test('prtext --out writes the pr-text file itself, only inside the org drafts folder', () => {
+  const c = cli();
+  const routes = {
+    'repos/o/r/pulls/1': { title: 'Add a thing', body: 'Why.<!-- hidden -->', labels: [{ name: 'bug' }] },
+    'repos/o/r/issues/1/comments': [{ user: { login: 'a' }, body: 'looks fine', created_at: '2026-01-01T00:00:00Z' }],
+    'repos/o/r/pulls/1/reviews': [],
+    'repos/o/r/pulls/1/comments': [],
+  };
+  const printed = c.run(['prtext', 'o', 'o/r', '1'], routes).out;
+  const file = join(c.orgDir, 'drafts', 'r-1-abc.pr-text.md');
+  const r = c.run(['prtext', 'o', 'o/r', '1', '--out', file], routes);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(readFileSync(file, 'utf8'), printed);
+  assert.deepEqual(r.json(), { file, lines: printed.trimEnd().split('\n').length, hiddenRemoved: 1 });
+  const outside = c.run(['prtext', 'o', 'o/r', '1', '--out', join(c.home, 'x.md')], routes);
+  assert.equal(outside.code, 1);
+  assert.match(outside.err, /--out must be a file in/);
+});
