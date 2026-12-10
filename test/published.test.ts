@@ -16,3 +16,11 @@ test('images become links and @mentions are put in code, outside code spans', ()
   assert.equal(cleanForPublishing('ask @octocat or @dinetap/reviewers'), 'ask `@octocat` or `@dinetap/reviewers`');
   assert.equal(cleanForPublishing('mail a@b.com and `@types/node`'), 'mail a@b.com and `@types/node`');
 });
+
+test('an invisible character in text Sous posts is refused; its escape is not', () => {
+  assert.ok(lintText('the regex is /^﻿/ here').some((p) => /invisible character/.test(p)));
+  assert.ok(lintText('zero​width').some((p) => /invisible character/.test(p)));
+  assert.deepEqual(lintText('the regex is /^\\uFEFF/ here'), []);
+  // The check holds no state between calls.
+  assert.ok(lintText('zero​width').some((p) => /invisible character/.test(p)));
+});

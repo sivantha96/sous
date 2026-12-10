@@ -114,3 +114,44 @@ test("a range's quote may be its first line, and a one-line range is a plain com
   assert.ok(!('startLine' in one.findings[0]!));
   assert.equal(verifyEvidence([{ ...range, quote: 'nowhere at all' }], rctx).problems.length, 1);
 });
+
+test('evidence cited far from its line moves to the one line of the file that holds the quote; an anchor never does', () => {
+  const lines = Array.from({ length: 130 }, (_, i) => (i + 1 === 95 ? 'x()' : `line ${i + 1}`));
+  const twice = lines.map((l, i) => (i + 1 === 120 ? 'x()' : l));
+  const far = (body: string[]) => ({ files: [{ filename: 'a.mjs', patch: '@@ -1,2 +1,2 @@\n line 1\n line 2' }], tree: ['a.mjs'], read: () => body });
+  const f: Finding = { severity: 'minor', path: 'a.mjs', line: 1, body: 'x', quote: 'line 1', evidence: [], counterEvidence: [{ path: 'a.mjs', line: 62, quote: 'x()' }] };
+  const moved = verifyEvidence([f], far(lines));
+  assert.deepEqual(moved.problems, []);
+  assert.equal(moved.findings[0]!.counterEvidence![0]!.line, 95);
+  assert.match(verifyEvidence([f], far(twice)).problems[0]!.problem, /quote not found/);
+  const anchor = verifyEvidence([{ ...f, line: 62, quote: 'x()', counterEvidence: [{ path: 'a.mjs', line: 1, quote: 'line 1' }] }], far(lines));
+  assert.ok(anchor.problems.some((p) => /^anchor a\.mjs:62: quote not found/.test(p.problem)));
+});
+
+test('a finding that cites a doc section its evidence line is not under is refused; the right section and a parent section stand', () => {
+  const doc = ['#### 3.3 A', 'text', '', '', '#### 3.11 B', '', 'the rule'];
+  const md = { files: [{ filename: 'src/a.ts', patch }], tree: ['src/a.ts', 'src/g.ts', 'docs/spec.md'], read: (side: 'RIGHT' | 'LEFT', path: string) => (path === 'docs/spec.md' ? doc : ctx.read(side, path)) };
+  const cite = (body: string): Finding => ({ ...base, body, evidence: [{ path: 'docs/spec.md', line: 7, quote: 'the rule' }] });
+  assert.deepEqual(verifyEvidence([cite('This breaks §3.3 of the spec.')], md).problems, [{ index: 0, problem: 'docs/spec.md:7 is under §3.11, but the finding cites §3.3' }]);
+  assert.deepEqual(verifyEvidence([cite('This breaks §3.11 of the spec.')], md).problems, []);
+  assert.deepEqual(verifyEvidence([cite('This breaks § 3 of the spec.')], md).problems, []);
+  assert.deepEqual(verifyEvidence([cite('This breaks the spec.')], md).problems, []);
+});
+
+test('an anchor in a file GitHub serves no patch for says so; a line outside a real patch keeps its message', () => {
+  const big = { ...ctx, files: [...ctx.files, { filename: 'src/g.ts' }] };
+  const r = verifyEvidence([{ ...base, path: 'src/g.ts', line: 1, quote: 'guard()' }, { ...base, line: 2, quote: 'run()', path: 'src/a.ts', side: 'RIGHT' }], big);
+  assert.match(r.problems[0]!.problem, /^src\/g\.ts:1: GitHub serves no patch for this file/);
+  assert.equal(r.problems.length, 1);
+  const outside = verifyEvidence([{ ...base, line: 2 }], { ...ctx, files: [{ filename: 'src/a.ts', patch: '@@ -40,1 +40,1 @@\n-x\n+y' }] });
+  assert.match(outside.problems[0]!.problem, /not a added or kept line of the diff/);
+});
+
+test('a path:line the verifier names in its note but no quote shows is listed', async () => {
+  const { unshownCites, diffFileLines } = await import('../src/evidence.ts');
+  const kept = { path: 'src/a.ts', line: 4, verified: 'Read src/routes/user.routes.ts:12 and a.ts:5; the guard at src/g.ts:1 does not cover it.', evidence: [{ path: 'src/a.ts', line: 2 }], counterEvidence: [{ path: 'src/g.ts', line: 1 }] };
+  assert.deepEqual(unshownCites(kept), ['src/routes/user.routes.ts:12']);
+  assert.deepEqual(unshownCites({ verified: 'nothing cited' }), []);
+  const d = diffFileLines('diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,1 +1,2 @@\n a\n+b\ndiff --git a/old.ts b/old.ts\n--- a/old.ts\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-gone\n');
+  assert.deepEqual([[...d.get('a.ts')!.RIGHT], [...d.get('old.ts')!.LEFT], [...d.get('old.ts')!.RIGHT]], [[1, 2], [1], []]);
+});
