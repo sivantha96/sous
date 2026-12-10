@@ -4,6 +4,7 @@ import { join, matchesGlob } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 import { isPaused, loadConfig, loadProfile, saveConfig, saveProfile, type Config, type Profile } from './config.ts';
 import { checkOutbound, ensureCanaries, otherOrgTerms } from './outbound.ts';
+import { prLockHolder, touchLocks } from './state.ts';
 import { hiddenInDiff, stripHidden } from './hidden.ts';
 import { CODEOWNERS_PATHS, parseCodeowners, unownedChanges } from './owners.ts';
 import { findSkill } from './skills.ts';
@@ -224,11 +225,21 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
   /** Releases the run lock `sous due --lock` took, when this session holds it. */
   /** Claims one PR for this session's review; exits 3 when another session is reviewing it. */
   async 'pr-lock'(args) {
-    const [org, rawRepo, n, session] = args;
+    const [org, rawRepo, n, session, head] = args;
     const repo = rawRepo && org ? repoArg(org, rawRepo) : rawRepo;
-    if (!org || !repo || !n || !session) throw new Error('usage: sous pr-lock <org> <owner/repo> <number> <session id>');
+    if (!org || !repo || !n || !session) throw new Error('usage: sous pr-lock <org> <owner/repo> <number> <session id> [head]');
     const key = prKey(repo, Number(n));
     const lock = takePrLock(org, key, session);
+    if (lock.ok && head) {
+      // Claimed at the head `due` listed: a push since then means the author is still working, so the next run reviews the settled head.
+      const now = (await get<{ head: { sha: string } }>(await ghFor(loadProfile(org).ghAccount), `repos/${repo}/pulls/${n}`)).head.sha;
+      if (!now.startsWith(head) && !head.startsWith(now)) {
+        releasePrLock(org, key, session);
+        logEvent(org, 'deferred', { pr: key, head, now, why: 'pushed since due' });
+        print({ pr: key, deferred: true, now });
+        return 4;
+      }
+    }
     print({ pr: key, ...lock });
     return lock.ok ? 0 : 3;
   },
@@ -1219,17 +1230,20 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
 
   /** How deep to review: lenses, the missed pass and risk drivers, from the changed paths alone. */
   async plan(args) {
-    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { since: { type: 'string' } } });
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { since: { type: 'string' }, session: { type: 'string' } } });
     const [org, rawRepo, n] = positionals;
     const repo = rawRepo && org ? repoArg(org, rawRepo) : rawRepo;
-    if (!org || !repo || !n) throw new Error('usage: sous plan <org> <owner/repo> <number> [--since <reviewed head>]');
+    if (!org || !repo || !n) throw new Error('usage: sous plan <org> <owner/repo> <number> [--since <reviewed head>] [--session <session id>]');
+    // Another live session is reviewing this PR: its drafts are work in progress, never stale.
+    const holder = values.session ? prLockHolder(org, prKey(repo, Number(n))) : null;
+    const othersDrafts = holder !== null && holder !== values.session;
     const profile = loadProfile(org);
     // An earlier review of this PR that never posted leaves drafts at the paths this one writes; move them aside.
     const drafts = join(orgDir(org), 'drafts');
     // `<repo>-<n>-<head12>.` exactly, so repo `web` PR 1 never takes repo `web-1`'s files; checkout's diff stays.
     const own = new RegExp(`^${repo.split('/')[1]!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-${n}-[0-9a-f]{12}\\.`);
     const old = existsSync(drafts) ? readdirSync(drafts, { withFileTypes: true }).filter((e) => e.isFile() && own.test(e.name) && !e.name.endsWith('.diff')) : [];
-    if (old.length) {
+    if (old.length && !othersDrafts) {
       const dest = join(drafts, `stale-${new Date().toISOString().slice(0, 10)}`);
       mkdirSync(dest, { recursive: true });
       for (const e of old) renameSync(join(drafts, e.name), join(dest, e.name));
@@ -1348,6 +1362,18 @@ if (cmd === 'help' || rest.includes('--help')) {
   const about = cmd === 'help' && !rest[0] ? null : helpFor(readFileSync(import.meta.filename, 'utf8'), cmd === 'help' ? rest[0]! : cmd!);
   console.log(about ?? `usage: sous <${Object.keys(commands).join('|')}>\n./bin/sous <command> --help describes one command`);
   process.exit(about || (cmd === 'help' && !rest[0]) ? 0 : 64);
+}
+// `headcheck ... --session <id>`: the head checks a review already makes between stages double as its heartbeat,
+// so a review that outlasts the lock time keeps the org's run lock and its PR's lock.
+const at = cmd === 'headcheck' ? rest.indexOf('--session') : -1;
+if (at >= 0) {
+  const [, session] = rest.splice(at, 2);
+  const [org, repo, n] = rest;
+  try {
+    if (session && org && repo && n) touchLocks(org, prKey(repoArg(org, repo), Number(n)), session);
+  } catch {
+    // A bad org or repo name: the command itself reports it.
+  }
 }
 const handler = cmd ? commands[cmd] : undefined;
 if (!handler) {
