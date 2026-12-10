@@ -953,6 +953,16 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     return 0;
   },
 
+  /** A PR's head and base shas and its state, and none of its text: the one PR read a role that never sees the PR's words may make. */
+  async head(args) {
+    const [org, rawRepo, n] = args;
+    const repo = rawRepo && org ? repoArg(org, rawRepo) : rawRepo;
+    if (!org || !repo || !n) throw new Error('usage: sous head <org> <owner/repo> <number>');
+    const pull = await get<{ state: string; head: { sha: string }; base: { ref: string; sha: string } }>(await ghFor(loadProfile(org).ghAccount), `repos/${repo}/pulls/${n}`);
+    print({ head: pull.head.sha, base: pull.base.ref, baseSha: pull.base.sha, state: pull.state });
+    return 0;
+  },
+
   /** Sous's record for one PR, with the live state of its reviews and threads. */
   async status(args) {
     const [org, rawRepo, n] = args;

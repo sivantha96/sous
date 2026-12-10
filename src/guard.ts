@@ -28,7 +28,9 @@ export const roleOf = (agentType: string | undefined): Role => (agentType ? (ROL
 
 /** `sous` subcommands each role may run. Everything else in sous writes to GitHub or memory. */
 const SOUS: Record<Role, string[]> = {
-  reader: ['status', 'noise', 'checkout', 'gate', 'memory', 'facts', 'decisions', 'plan', 'links', 'stagekey', 'stats', 'prtext', 'owners', 'skills', 'threads', 'grep', 'candidates'],
+  // `headcheck` and `head` only read a PR's head from GitHub (headcheck also logs a `moved` event, as `gate` does),
+  // so a gatherer, or a subagent the guard doesn't know, can still stop on a moved head.
+  reader: ['status', 'noise', 'checkout', 'gate', 'memory', 'facts', 'decisions', 'plan', 'links', 'stagekey', 'stats', 'prtext', 'owners', 'skills', 'threads', 'grep', 'candidates', 'headcheck', 'head'],
   writer: ['status', 'noise', 'post', 'mark', 'memory', 'decisions'],
   'reply-judge': ['status', 'checkout', 'reply', 'resolve', 'seen', 'memory', 'facts'],
   reflector: ['status', 'leak-check', 'score', 'facts', 'memory', 'stats', 'tokens', 'stagekey', 'evalrun'],
@@ -255,6 +257,9 @@ const PR_TEXT = /\.pr-text\.md\b/;
 /** gh api routes that return a PR's or issue's own words (title, body, comments, reviews); `/files` is code and stays allowed. */
 const PR_TEXT_API = /\brepos\/[^/\s]+\/[^/\s]+\/(?:pulls|issues)\/(?:\d+(?:\/(?:comments|reviews|timeline))?|comments)(?=[?\s'"]|$)/;
 
+/** The PR object itself: it carries the body, but also the head and base shas a blind role may need (a stacked sibling's head). */
+const PR_OBJECT_API = /\brepos\/[^/\s]+\/[^/\s]+\/pulls\/\d+(?=[?\s'"]|$)/;
+
 /** Added to a subagent's refused Bash call, so the next call is one that passes. */
 export const SHELL_HINT = ' (read files with the Read tool and a `limit`, search with `/usr/bin/grep` and `/usr/bin/find`, run git as `/usr/bin/git -C <path> <subcommand>`; one plain command per call)';
 
@@ -265,7 +270,8 @@ export function decide(input: HookInput): Verdict {
   const cwd = input.cwd ?? process.cwd();
   // Only what is read or run: a file's content may name the PR-text file without reading it.
   const { command, file_path, path, pattern, glob } = input.tool_input;
-  if (input.agent_type && BLIND.has(input.agent_type) && (PR_TEXT.test([command, file_path, path, pattern, glob].join(' ')) || PR_TEXT_API.test(command ?? ''))) return no('the verifier, writer and review-judge never read the PR text; judge from the code and the findings');
+  if (input.agent_type && BLIND.has(input.agent_type) && (PR_TEXT.test([command, file_path, path, pattern, glob].join(' ')) || PR_TEXT_API.test(command ?? '')))
+    return no(`the verifier, writer and review-judge never read the PR text; judge from the code and the findings${PR_OBJECT_API.test(command ?? '') ? '; for a PR\'s head or base sha run ./bin/sous head <org> <repo> <n>' : ''}`);
   if (input.tool_name === 'Bash') {
     const v = checkCommand(command ?? '', role, cwd);
     return v.ok || role === 'main' ? v : no(v.reason + SHELL_HINT);
