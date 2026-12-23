@@ -814,6 +814,40 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
   },
 
   /**
+   * Stands in for the verifier when no lens raised anything: there is nothing to verify, so no model runs. Writes the
+   * verified file `sous mark` needs, and refuses while any planned lens has no readable file, raised a candidate or
+   * asked for the full set, when the risk needs an adversarial round, or when an earlier Sous finding is still open.
+   */
+  async 'no-findings'(args) {
+    const [org, rawRepo, n, head] = args;
+    const repo = rawRepo && org ? repoArg(org, rawRepo) : rawRepo;
+    if (!org || !repo || !n || !head || head.length < 12) throw new Error('usage: sous no-findings <org> <owner/repo> <number> <head>');
+    const stem = join(orgDir(org), 'drafts', `${repo.split('/')[1]}-${n}-${head.slice(0, 12)}`);
+    const planned = readJson<{ lenses?: string[]; fullLenses?: string[]; risk?: number }>(`${stem}.plan.json`, {});
+    if (!planned.lenses?.length) throw new Error(`no plan at ${stem}.plan.json; run sous prepare first`);
+    if ((planned.risk ?? 0) >= 40) throw new Error(`risk ${planned.risk} needs the adversarial round and the verifier`);
+    const read = (lens: string) => readJson<{ candidates?: unknown[]; escalate?: string } | null>(`${stem}.lens-${lens}.json`, null);
+    // Escalated: the light lens asked for the full set, so all of those files count as well.
+    const ran = read('light')?.escalate ? ['light', ...(planned.fullLenses ?? [])] : planned.lenses;
+    const why = ran.flatMap((lens) => {
+      const file = read(lens);
+      if (!file || !Array.isArray(file.candidates)) return [`${lens} wrote no readable file`];
+      return file.candidates.length ? [`${lens} raised ${file.candidates.length}`] : [];
+    });
+    const state = loadState(org);
+    const earlier = state.prs[keyIn(state, prKey(repo, Number(n)))]?.commentIds ?? [];
+    if (earlier.length) {
+      const open = (await reviewThreads(await ghFor(loadProfile(org).ghAccount), repo, Number(n))).filter((t) => !t.isResolved && t.firstCommentId !== undefined && earlier.includes(t.firstCommentId));
+      if (open.length) why.push(`${open.length} earlier Sous finding(s) still open: the verifier says where each stands`);
+    }
+    if (why.length) throw new Error(`run the verifier: ${why.join('; ')}`);
+    const verified = `${stem}.verified.json`;
+    writeJson(verified, { kept: [], dropped: [], noCandidates: ran });
+    print({ verified, lenses: ran });
+    return 0;
+  },
+
+  /**
    * Fails unless every lens candidate id has exactly one verifier decision and every kept finding
    * still has counter-evidence (`sous post` refuses one without, and a repair can't add it back).
    */
@@ -821,8 +855,9 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     if (args.length === 0) throw new Error('usage: sous candidates <lens.json...>');
     const lines: string[] = [];
     for (const f of args) {
-      const lens = JSON.parse(readFileSync(f, 'utf8')) as { lens?: string; candidates?: { id?: string; severity?: string; path?: string; line?: number; claim?: string; body?: string }[] };
+      const lens = JSON.parse(readFileSync(f, 'utf8')) as { lens?: string; escalate?: string; candidates?: { id?: string; severity?: string; path?: string; line?: number; claim?: string; body?: string }[] };
       const name = lens.lens ?? f;
+      if (lens.escalate) lines.push(`${name} ESCALATE: ${lens.escalate}`);
       if (!lens.candidates?.length) lines.push(`${name}: none`);
       for (const c of lens.candidates ?? []) lines.push(`${name} ${c.id ?? '?'} ${c.severity ?? '?'} ${c.path ?? '?'}:${c.line ?? '?'} ${(c.claim ?? c.body ?? '').split(/(?<=\.)\s/)[0]}`);
     }
@@ -1803,7 +1838,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     }));
     print({
       contextFile, prText, tree: checkout.tree, diffFile: checkout.diffFile, ...(checkout.sinceDiffFile ? { sinceDiffFile: checkout.sinceDiffFile } : {}), draftStem: stem,
-      risk: planned.risk, lenses: planned.lenses, missedPass: planned.missedPass, filesRead: planned.order.length - planned.capped.length, filesTotal: planned.order.length, capped: planned.capped.slice(0, 10),
+      risk: planned.risk, lenses: planned.lenses, ...(planned.light ? { light: true, fullLenses: planned.fullLenses } : {}), missedPass: planned.missedPass, filesRead: planned.order.length - planned.capped.length, filesTotal: planned.order.length, capped: planned.capped.slice(0, 10),
     });
     return 0;
   },

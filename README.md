@@ -45,12 +45,13 @@ Only the engine lives here. Everything Sous learns lives in `~/.sous` on your ma
 | `sous skills` | The installed Claude Code skills the org profile lists (`skills`: name and paths) that match the PR's paths, with each SKILL.md |
 | `sous prepare` | Everything a review needs before its first subagent, in one call: checkout, plan, linked code, the PR's words and the context file the lenses read (points already raised, CI, base-branch rules, matching decisions and memory, sibling PRs, who uses what changed). No model tokens |
 | `sous noise` | Prints which paths are lockfiles or generated output |
-| `sous plan` | Risk score, drivers, lenses (the `breaker` attacker past the core tier, two plan lenses for plans and specs), the missed pass, file order, and whether the description says how the change was tested (no model call) |
+| `sous plan` | Risk score, drivers, lenses (the `breaker` attacker past the core tier, two plan lenses for plans and specs, one `light` lens for a small low-risk change), the missed pass, file order, and whether the description says how the change was tested (no model call) |
 | `sous memory` | Memory bullets for a PR, by scope and by the names the diff touches, ranked; `sous memory hits <org>` shows when each bullet last drove a posted finding |
 | `sous facts` | Checks cited facts against the repo: stale (file changed since the pinned commit) or gone; `--pin` records commits, `--retire` removes facts whose files are gone |
 | `sous links` | Freezes code the PR body and linked issues point to, pinned to a commit; never copies private code into a public repo review |
 | `sous post` | The only way a review leaves the machine. Adopts an earlier post on the same head; checks every anchor, evidence and counter-evidence quote against the real files (moving a miscounted line within 3, completing a shortened path); drops points Sous already made; allows one `--repair` limited to line, side, path and quote; posts inline comments only, on added or removed lines, with the attribution and marker; COMMENT or REQUEST_CHANGES, never APPROVE; gives back your review request |
 | `sous decisions` | Fails unless every lens candidate id has exactly one verifier decision and every kept finding has counter-evidence |
+| `sous no-findings` | Stands in for the verifier when no lens raised anything: checks that every planned lens finished and no earlier finding is open, then writes the result `sous mark` needs. No model tokens |
 | `sous mark` | Records a head reviewed with nothing to post; needs the verifier result (`--verified`) |
 | `sous dismiss` | Dismisses a request-changes review, only one Sous wrote |
 | `sous leak-check` | Fails when text bound for git names anything from local org memory |

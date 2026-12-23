@@ -23,6 +23,9 @@ export interface Plan {
   capped: string[];
   /** Over MAX_REVIEW_LINES changed lines outside tests: too large for a useful review. */
   tooLarge: boolean;
+  /** One lens reads this change; `fullLenses` run too when it asks for them. */
+  light: boolean;
+  fullLenses?: string[];
   /** Sections the PR text answers with "none", so the verifier can hold them against the diff without reading the text. */
   noneSections: string[];
 }
@@ -54,6 +57,13 @@ export const SMALL_INCREMENT = 50;
 /** Plans, specs and design docs: what most accepted findings Sous missed were about. */
 const isPlan = (p: string): boolean => isProse(p) && /(^|\/)(plans?|specs?|designs?|rfcs?)\//.test(p);
 const PLAN_LENSES = ['plan-build', 'plan-behaviour'];
+
+/**
+ * A light review: one lens reads the whole change for everything the core lenses look for. Only for a small change
+ * that is no plan or spec and touches no sensitive path; that lens can still ask for the full set (`escalate`).
+ */
+export const LIGHT = { codeLines: 100, lines: 400, files: 15 };
+const SENSITIVE = ['database or migrations', 'auth, tenancy or money', 'infrastructure or CI'];
 
 /** Lenses every review runs, whatever the paths. */
 const ALWAYS = ['correctness', 'tests-and-guards', 'pr-hygiene', 'docs-and-decisions'];
@@ -132,6 +142,12 @@ export function plan(files: PlanFile[], opts: { stacked: boolean; orgRules: bool
     // Every PR past the core tier also gets an attacker: a lens that tries to break the change.
     lenses.add('breaker');
   }
+  const plans = files.some((f) => isPlan(f.filename));
+  // The contracts lens is in only for a published shape, where one line can break an old client.
+  const sensitive = SENSITIVE.some((d) => drivers.has(d)) || lenses.has('contracts');
+  const light = (small || !sensitive) && !plans && !carried.size && files.length > 0 && files.length <= LIGHT.files && riskLines <= LIGHT.codeLines && changed <= LIGHT.lines;
+  // From 40 a review needs the missed pass and the adversarial round, which a change this small does not.
+  if (light) risk = Math.min(risk, 39);
   // Only code changes need testing notes; a docs or test-only PR doesn't.
   const changesCode = files.some((f) => !isTest(f.filename) && !/\.(md|mdx|txt)$/i.test(f.filename));
   const testingNotes = !changesCode || hasTestingNotes(opts.body ?? '');
@@ -143,7 +159,9 @@ export function plan(files: PlanFile[], opts: { stacked: boolean; orgRules: bool
   return {
     risk,
     drivers: [...drivers],
-    lenses: [...lenses],
+    lenses: light ? ['light'] : [...lenses],
+    light,
+    ...(light ? { fullLenses: [...lenses] } : {}),
     missedPass: risk >= 40,
     testingNotes,
     order,

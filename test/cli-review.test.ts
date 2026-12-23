@@ -114,3 +114,30 @@ test('prtext --out writes the pr-text file itself, only inside the org drafts fo
   assert.equal(outside.code, 1);
   assert.match(outside.err, /--out must be a file in/);
 });
+
+test('no-findings stands in for the verifier only when every lens finished with nothing and no earlier finding is open', () => {
+  const c = cli();
+  const dir = join(c.orgDir, 'drafts');
+  mkdirSync(dir);
+  const put = (name: string, v: unknown) => writeFileSync(join(dir, `r-1-aaaaaaaaaaaa.${name}.json`), JSON.stringify(v));
+  const run = (routes = {}) => c.run(['no-findings', 'o', 'o/r', '1', HEAD], routes);
+  assert.match(run().err, /no plan at/);
+  put('plan', { risk: 5, light: true, lenses: ['light'], fullLenses: ['correctness', 'pr-hygiene'] });
+  assert.match(run().err, /light wrote no readable file/);
+  put('lens-light', { lens: 'light', candidates: [{ id: 'light-1' }] });
+  assert.match(run().err, /light raised 1/);
+  put('lens-light', { lens: 'light', candidates: [], escalate: 'changes a shared helper' });
+  assert.match(run().err, /correctness wrote no readable file; pr-hygiene wrote no readable file/);
+  assert.match(c.run(['candidates', join(dir, 'r-1-aaaaaaaaaaaa.lens-light.json')]).out, /light ESCALATE: changes a shared helper/);
+  put('lens-light', { lens: 'light', candidates: [] });
+  const ok = run();
+  assert.equal(ok.code, 0, ok.err);
+  assert.deepEqual(JSON.parse(readFileSync(ok.json().verified, 'utf8')), { kept: [], dropped: [], noCandidates: ['light'] });
+  put('plan', { risk: 40, lenses: ['light'] });
+  assert.match(run().err, /needs the adversarial round/);
+  put('plan', { risk: 5, lenses: ['light'] });
+  writeFileSync(join(c.orgDir, 'state.json'), JSON.stringify({ prs: { 'o/r#1': { head: HEAD, commentIds: [7] } } }));
+  const thread = (isResolved: boolean) => ({ graphql: { data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ id: 'T', isResolved, isOutdated: false, comments: { nodes: [{ databaseId: 7 }] } }] } } } } } });
+  assert.match(run(thread(false)).err, /1 earlier Sous finding\(s\) still open/);
+  assert.equal(run(thread(true)).code, 0);
+});
