@@ -45,7 +45,7 @@ Only the engine lives here. Everything Sous learns lives in `~/.sous` on your ma
 | `sous skills` | The installed Claude Code skills the org profile lists (`skills`: name and paths) that match the PR's paths, with each SKILL.md |
 | `sous prepare` | Everything a review needs before its first subagent, in one call: checkout, plan, linked code, the PR's words and the context file the lenses read (points already raised, CI, base-branch rules, matching decisions and memory, sibling PRs, who uses what changed). No model tokens |
 | `sous noise` | Prints which paths are lockfiles or generated output |
-| `sous plan` | Risk score, drivers, lenses (the `breaker` attacker past the core tier), the missed pass, file order, and whether the description says how the change was tested (no model call) |
+| `sous plan` | Risk score, drivers, lenses (the `breaker` attacker past the core tier, two plan lenses for plans and specs), the missed pass, file order, and whether the description says how the change was tested (no model call) |
 | `sous memory` | Memory bullets for a PR, by scope and by the names the diff touches, ranked; `sous memory hits <org>` shows when each bullet last drove a posted finding |
 | `sous facts` | Checks cited facts against the repo: stale (file changed since the pinned commit) or gone; `--pin` records commits, `--retire` removes facts whose files are gone |
 | `sous links` | Freezes code the PR body and linked issues point to, pinned to a commit; never copies private code into a public repo review |

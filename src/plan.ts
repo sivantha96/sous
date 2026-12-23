@@ -23,6 +23,8 @@ export interface Plan {
   capped: string[];
   /** Over MAX_REVIEW_LINES changed lines outside tests: too large for a useful review. */
   tooLarge: boolean;
+  /** Sections the PR text answers with "none", so the verifier can hold them against the diff without reading the text. */
+  noneSections: string[];
 }
 
 /** How many files one review reads, in `order`. */
@@ -49,8 +51,15 @@ const isProse = (p: string): boolean => /\.(md|mdx|txt)$/i.test(p);
 /** A push with fewer changed code lines than this, on a PR reviewed before, gets the core lenses: the full set read the PR already. */
 export const SMALL_INCREMENT = 50;
 
+/** Plans, specs and design docs: what most accepted findings Sous missed were about. */
+const isPlan = (p: string): boolean => isProse(p) && /(^|\/)(plans?|specs?|designs?|rfcs?)\//.test(p);
+const PLAN_LENSES = ['plan-build', 'plan-behaviour'];
+
 /** Lenses every review runs, whatever the paths. */
 const ALWAYS = ['correctness', 'tests-and-guards', 'pr-hygiene', 'docs-and-decisions'];
+
+/** Template sections the PR text answers with "none": their labels only, never the author's words. */
+export const noneSections = (body: string): string[] => [...new Set([...body.matchAll(/^#{1,6}\s*([A-Za-z][A-Za-z /&-]{0,40}?)\s*\n+\s*none\b/gim), ...body.matchAll(/^\s*(?:[-*]\s*)?(?:\*\*)?([A-Z][A-Za-z /&-]{0,30}?)(?:\*\*)?:(?:\*\*)?\s*none\b/gm)].map((m) => m[1]!.trim()))];
 
 /** A testing heading or heading-like line, a checked test box, a command block, or an image or video in the PR description. */
 export const hasTestingNotes = (body: string): boolean =>
@@ -104,6 +113,11 @@ export function plan(files: PlanFile[], opts: { stacked: boolean; orgRules: bool
     risk = Math.min(100, risk + 10);
     drivers.add('new code without test changes');
   }
+  if (files.some((f) => isPlan(f.filename))) {
+    for (const l of PLAN_LENSES) lenses.add(l);
+    // With no code to read, their checks cover what these two would look for.
+    if (files.every((f) => isProse(f.filename))) for (const l of ['correctness', 'tests-and-guards']) lenses.delete(l);
+  }
   if (opts.stacked) lenses.add('stack-consistency');
   if (opts.orgRules) lenses.add('org-rules');
   // A small push is as deep as its size, not as its paths: they ran the deep lenses on the first review.
@@ -111,7 +125,7 @@ export function plan(files: PlanFile[], opts: { stacked: boolean; orgRules: bool
   if (risk < 15) {
     // Small, low-risk PRs get the core lenses only.
     for (const l of [...lenses]) {
-      if (!ALWAYS.includes(l) && l !== 'org-rules' && l !== 'stack-consistency') lenses.delete(l);
+      if (!ALWAYS.includes(l) && !PLAN_LENSES.includes(l) && l !== 'org-rules' && l !== 'stack-consistency') lenses.delete(l);
     }
   } else {
     lenses.add('specs-and-safety');
@@ -135,6 +149,7 @@ export function plan(files: PlanFile[], opts: { stacked: boolean; orgRules: bool
     order,
     capped: order.slice(MAX_FILES),
     tooLarge: codeChanged > MAX_REVIEW_LINES,
+    noneSections: noneSections(opts.body ?? ''),
   };
 }
 

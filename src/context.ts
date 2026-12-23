@@ -29,7 +29,7 @@ export interface ContextInput {
     hiddenCharacters: { path: string; line: number; codepoints: string[]; bidi: boolean }[];
   };
   since?: string;
-  plan: { risk: number; drivers: string[]; testingNotes: boolean; order: string[]; capped: string[]; noPatch?: string[]; alreadyOnBase?: string[] };
+  plan: { risk: number; drivers: string[]; testingNotes: boolean; noneSections?: string[]; order: string[]; capped: string[]; noPatch?: string[]; alreadyOnBase?: string[] };
   /** Facts about files new at the head: their line count and the names they declare at the top level. */
   added: Record<string, { lines: number; names: string[] }>;
   stacked: { parent?: { number: number; head: string }; children: { number: number; ref: string; head: string }[]; siblings: { number: number; head: string; files: string[] }[] };
@@ -173,6 +173,7 @@ ${list(c.stacked.siblings.map((p) => `#${p.number} at ${p.head}: ${p.files.slice
 - risk: ${c.plan.risk}
 - drivers: ${c.plan.drivers.join('; ') || 'none'}
 - testingNotes: ${c.plan.testingNotes}
+- noneSections (the PR text says "none" there): ${c.plan.noneSections?.join(', ') || 'none'}
 
 ## 3. Points already raised
 

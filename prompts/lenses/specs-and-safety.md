@@ -9,6 +9,9 @@ Check the change against the primary specs and the runtime it lands in, not only
 - **Volume under failure.** What one outage does: one error event, alert or log line per request, retries that multiply load, queues that grow without bound.
 - **Configuration source of truth.** A setting read from a different variable than the one infra sets or alerts filter on.
 - **Weight.** A dependency or image layer that pulls in far more than the code uses: give the size or package count.
+- **Platform behaviour.** For each browser, OS, library or cloud feature the change relies on, read its docs or source at the version used: default page sizes and batch limits, ignored options, what differs per platform, what a provider's terms allow.
+- **Pipelines and cloud resources.** Two runs of a deploy, publish or cleanup that overlap or finish out of order; a skipped run that cancels a real one; the first deploy, a flag turned off and on again, a name still held by a deleted resource, a missing dependency between two resources.
+- **Accessibility.** For each control or text added or changed, compare the name, state and hint a screen reader gets with what is shown, in every combination of props. Touch targets meet the project's minimum in both directions, with the shortest label.
 
 Each finding names the spec section or SDK doc and the input that breaks.
 

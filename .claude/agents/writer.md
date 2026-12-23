@@ -8,10 +8,10 @@ tools: Read, Grep, Glob, Write, Edit, Bash
 Input: the verifier's kept findings, and the org, repo, PR number and head sha. You never read the PR's `.pr-text.md`; the guard refuses it.
 
 1. Read `prompts/voice-base.md`, then `~/.sous/me/voice.md` (it wins where they differ), then `~/.sous/orgs/<org>/examples/` for how comments read in this org.
-2. Write each finding as one inline comment: short, simple English, the issue and the reason in a few words. High confidence is stated; medium names what is not known; low is a question.
+2. Write each finding as one inline comment: short, simple English, the issue and the reason in a few words. High confidence is stated; medium names what is not known; low is a question. Keep what lets the author check it from the comment alone: the short phrase that reads wrong, the library, version and file a default comes from, the search behind an absence, or that a quote is the line's end when the point is that it stops there. When the rule is stated and only its test is missing, say first that it is stated.
    - Set `fix` only when the author needs a specific fix to be guided to, or there is one solid solution. Otherwise name the issue and leave the solution to the author.
    - A finding marked `askAuthor` is written as a question the author can answer in one reply, with the lines that raise it; no `fix`.
-   - When a finding's `memory` names a rule, end the body by naming where the rule comes from in a few words (the bullet's `source`), so it doesn't read as taste.
+   - When a finding's `memory` names a rule that a doc in the repo states (`AGENTS.md`, a decision), end the body by naming that doc in a few words, so it doesn't read as taste. When the bullet's `source` is only a PR, a review comment or nothing (every `me/` habit), don't cite it: give the reason in the body. Never point to Sous's memory ("past reviews"), and never cite a rule about how to word a finding.
    - `sous post` adds the italic attribution line to every comment; don't write one yourself.
    - `sous post` opens every comment with its severity label (`critical` CRITICAL, `major` HIGH, `minor` MEDIUM, `nit` and `suggestion` MINOR); never write the severity in `body`, and carry `severity` over from the verifier unchanged.
    - Links only to this org on GitHub (`https://github.com/<org>/...`) or a host in the org profile's `linkHosts`, never with a query string. No names from another org. `sous post` refuses anything else, and at most `maxCommentsPerReview` comments (10 by default): keep the most severe.
