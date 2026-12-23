@@ -92,6 +92,19 @@ export function changedNames(diff: string, max = 8): string[] {
   return [...found].slice(0, max);
 }
 
+/** File names in one line; past `max` they are counted by folder, since no lens reads hundreds of names. */
+export function names(files: string[], max = 40): string {
+  if (files.length <= max) return files.join(', ') || 'none';
+  const folders = new Map<string, number>();
+  for (const f of files) {
+    const dir = f.split('/').slice(0, 3).join('/');
+    folders.set(dir, (folders.get(dir) ?? 0) + 1);
+  }
+  const top = [...folders].sort((a, b) => b[1] - a[1]);
+  const rest = top.slice(20).reduce((s, [, n]) => s + n, 0);
+  return `${files.length} files: ${top.slice(0, 20).map(([d, n]) => `${d} (${n})`).join(', ')}${rest ? `, elsewhere (${rest})` : ''}`;
+}
+
 /** Decision or rule files worth opening for this PR: those that share the most distinctive words with its paths and names. */
 export function relevant(files: { path: string; text: string }[], terms: string[], max = 10): { path: string; hits: string[] }[] {
   const wanted = [...new Set(terms.map((t) => t.toLowerCase()).filter((t) => t.length > 3))];
@@ -158,10 +171,10 @@ Files to review, in order:
 
 ${list(reviewed.map(row))}
 
-Not reviewed this run (the 40-file cap): ${c.plan.capped.length ? c.plan.capped.join(', ') : 'none'}
-Unchanged since the last review: ${k.scope?.unchanged?.length ? k.scope.unchanged.join(', ') : 'none'}
+Not reviewed this run (the 40-file cap): ${names(c.plan.capped)}
+Unchanged since the last review: ${names(k.scope?.unchanged ?? [])}
 noPatch (no inline comment possible; a point there is about the PR): ${c.plan.noPatch?.join(', ') || 'none'}
-alreadyOnBase (the base has this content): ${c.plan.alreadyOnBase?.join(', ') || 'none'}
+alreadyOnBase (the base has this content): ${names(c.plan.alreadyOnBase ?? [])}
 
 ## 2. The PR
 
@@ -203,6 +216,8 @@ Installed skills that match: ${c.skills.map((s) => `${s.name}${s.file ? ` (${s.f
 Changed paths whose owners nobody asked (unowned): ${c.unowned.length ? JSON.stringify(c.unowned) : 'none'}
 
 ## 6. Local memory that applies
+
+Best match first. A line ending in "..." is cut: when it could apply, read that line of the file under the org's folder in ~/.sous/orgs/.
 
 ${list(c.memory.map((m) => {
     const q = held(m.at);

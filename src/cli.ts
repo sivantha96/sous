@@ -1385,12 +1385,15 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       print(Object.fromEntries([...hits.entries()].sort((a, b) => b[1].last.localeCompare(a[1].last))));
       return 0;
     }
-    const [org, rawRepo, n] = args;
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { paths: { type: 'string' } } });
+    const [org, rawRepo, n] = positionals;
     const repo = rawRepo && org ? repoArg(org, rawRepo) : rawRepo;
-    if (!org || !repo || !n) throw new Error('usage: sous memory <org> <owner/repo> <number> | sous memory hits <org>');
+    if (!org || !repo || !n) throw new Error('usage: sous memory <org> <owner/repo> <number> [--paths <JSON file with the paths to match>] | sous memory hits <org>');
+    // A capped review reads some of the PR's files: rules for the others would only be read for nothing.
+    const only = values.paths ? new Set(readJson<string[]>(values.paths, [])) : null;
     const profile = loadProfile(org);
     const gh = await ghFor(profile.ghAccount);
-    const files = (await getAll<{ filename: string; patch?: string }>(gh, `repos/${repo}/pulls/${n}/files?per_page=100`)).filter((f) => !isNoise(f.filename));
+    const files = (await getAll<{ filename: string; patch?: string }>(gh, `repos/${repo}/pulls/${n}/files?per_page=100`)).filter((f) => !isNoise(f.filename) && (!only || only.has(f.filename)));
     const bullets = memoryBullets(org);
     const hits = searchMemory(bullets, files.map((f) => f.filename), diffTerms(files));
     print(hits.map((h) => ({ at: `${h.bullet.file}:${h.bullet.line}`, score: h.score, trust: h.bullet.trust, matchedBy: h.matchedBy, text: h.bullet.raw })));
@@ -1759,6 +1762,10 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const parse = async <T>(p: Promise<{ out: string }>, none: T): Promise<T> => p.then((r) => JSON.parse(r.out) as T, () => none);
     const diff = readFileSync(checkout.diffFile, 'utf8');
     const paths = checkout.files.map((f) => f.path);
+    const capped = new Set(planned.capped);
+    const reviewed = planned.order.filter((f) => !capped.has(f));
+    const reviewedFile = `${stem}.reviewed.json`;
+    writeJson(reviewedFile, reviewed);
 
     const [, linked, owned, skills, threads, memory, comments, reviews, conversation, checks, open] = await Promise.all([
       self('prtext', org, repo, n, '--out', prText, ...words),
@@ -1766,7 +1773,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       parse<{ unowned: unknown[] }>(self('owners', org, repo, n, base), { unowned: [] }),
       parse<{ name: string; file: string | null }[]>(self('skills', org, repo, n), []),
       parse<ContextInput['threads']>(self('threads', org, repo, n), []),
-      parse<{ at: string; trust: string; text: string }[]>(self('memory', org, repo, n), []),
+      parse<{ at: string; trust: string; text: string }[]>(self('memory', org, repo, n, '--paths', reviewedFile), []),
       getAll<Comment>(gh, `repos/${repo}/pulls/${n}/comments?per_page=100`),
       getAll<Comment>(gh, `repos/${repo}/pulls/${n}/reviews?per_page=100`),
       getAll<Comment>(gh, `repos/${repo}/issues/${n}/comments?per_page=100`),
@@ -1796,7 +1803,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       const text = await git(clone, 'show', `origin/${base}:${path}`).catch(() => null);
       if (text) copy(path, text, path.includes('/') ? `covers ${path.slice(0, path.lastIndexOf('/'))}/` : 'the whole repo', outline(text));
     }
-    const terms = [...diffTerms(diffFiles(diff)), ...paths.flatMap((p) => p.split(/[/._-]/))];
+    const terms = [...diffTerms(diffFiles(diff).filter((f) => !capped.has(f.filename))), ...reviewed.flatMap((p) => p.split(/[/._-]/))];
     for (const source of profile.ruleSources) {
       const [from, path] = [source.slice(0, source.indexOf(':')), source.slice(source.indexOf(':') + 1).replace(/\/$/, '')];
       const cwd = join(sousHome(), 'cache', from);
@@ -1842,7 +1849,8 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       repo, number: Number(n), head, title: stripHidden(pull.title).text, base, headRef: pull.head.ref, prText, checkout, ...(values.since ? { since: values.since } : {}), plan: planned, added,
       stacked: { ...(parent ? { parent: { number: parent.number, head: parent.head.sha } } : {}), children: others.filter((p) => p.base.ref === pull.head.ref).map((p) => ({ number: p.number, ref: p.head.ref, head: p.head.sha })), siblings },
       comments: comments.filter(shown), threads, reviews: reviews.filter(shown), conversation: conversation.filter(shown), author: pull.user?.login ?? 'ghost', checks, rules,
-      memory: memory.map((m) => ({ at: m.at, trust: m.trust, text: trimBullet(m.text) })),
+      // Best match first. No scoped rule is dropped, but past the first 40 each is one line; its `at` says where the rest is.
+      memory: memory.map((m, i) => ({ at: m.at, trust: m.trust, text: trimBullet(m.text, i < 40 ? 700 : 140) })),
       questions: existsSync(questionsFile) ? openQuestions(readFileSync(questionsFile, 'utf8')) : [],
       unowned: owned.unowned, skills, links: [...linked.saved.map((l) => `${l.link}, saved at ${l.file}`), ...linked.skipped.map((l) => `${l.link}, not saved: ${l.why}`)], uses,
     }));
