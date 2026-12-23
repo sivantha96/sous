@@ -17,7 +17,7 @@ test('classify: new, pushed, or already reviewed at this head', () => {
 });
 
 test('replies first, then pushes, then new PRs; a push that answers Sous counts as a reply', () => {
-  const item = (reason: DueItem['reason'], number: number, threads: unknown[] = []) => ({ reason, number, threads }) as DueItem;
+  const item = (reason: DueItem['reason'], number: number, threads: unknown[] = []) => ({ reason, number, threads, depth: 0 }) as DueItem;
   assert.deepEqual([item('NEW', 1), item('PUSHED', 2), item('REPLY', 3)].sort(byPriority).map((i) => i.number), [3, 2, 1]);
   assert.deepEqual([item('PUSHED', 1), item('NEW', 2), item('PUSHED', 3, [{}])].sort(byPriority).map((i) => i.number), [3, 1, 2]);
 });
@@ -63,8 +63,8 @@ test('one PR that fails is skipped with its error; the others still run', async 
     if (path === 'repos/o/r/pulls/2') return JSON.stringify({ number: 2, title: 't', draft: true, user: { login: 'a', type: 'User' }, head: { sha: 'h' }, base: { ref: 'main' } });
     throw new Error(`unexpected ${path}`);
   };
-  const profile = { org: 'o', ghAccount: 'me', postingMode: 'post' as const, coderabbit: null, knowledgeGraph: null, ruleSources: [], postSuggestions: false, linkHosts: [], skills: [] };
-  const r = await findDue(gh, profile, { prs: {} }, 'me', new Date());
+  const profile = { org: 'o', ghAccount: 'me', postingMode: 'post' as const, knowledgeGraph: null, ruleSources: [], postSuggestions: false, linkHosts: [], skills: [] };
+  const r = await findDue(gh, profile, { prs: {} }, 'me');
   assert.deepEqual(r.skipped, [{ pr: 'o/r#1', why: 'error: HTTP 502' }]);
   assert.deepEqual(r.due, []);
 });
@@ -90,8 +90,8 @@ test('a rebase skip carries the new merge base, so the next push can be incremen
     if (path === 'repos/o/r/compare/main...h1') return JSON.stringify({ merge_base_commit: { sha: 'm2' } });
     throw new Error(`unexpected ${path}`);
   };
-  const profile = { org: 'o', ghAccount: 'me', postingMode: 'post' as const, coderabbit: null, knowledgeGraph: null, ruleSources: [], postSuggestions: false, linkHosts: [], skills: [] };
-  const r = await findDue(gh, profile, { prs: { 'o/r#1': seen } }, 'me', new Date());
+  const profile = { org: 'o', ghAccount: 'me', postingMode: 'post' as const, knowledgeGraph: null, ruleSources: [], postSuggestions: false, linkHosts: [], skills: [] };
+  const r = await findDue(gh, profile, { prs: { 'o/r#1': seen } }, 'me');
   assert.deepEqual(r.skipped, []);
   assert.deepEqual(r.rebased, [{ pr: 'o/r#1', head: 'h1', mergeBase: 'm2' }]);
   const changed = patchId([{ filename: 'a.ts', patch: '@@ -1,2 +1,2 @@\n x\n-old\n+newer' }]);
@@ -112,8 +112,8 @@ test('your pending review skips the PR as blocked, since GitHub allows one per p
     if (path.startsWith('repos/o/r/pulls/1/reviews')) return JSON.stringify([[{ id: 9, user: { login: 'me' }, state: 'PENDING', commit_id: 'abcdef1234', body: '' }]]);
     return JSON.stringify([[]]);
   };
-  const profile = { org: 'o', ghAccount: 'me', postingMode: 'post' as const, coderabbit: null, knowledgeGraph: null, ruleSources: [], postSuggestions: false, linkHosts: [], skills: [] };
-  const r = await findDue(gh, profile, { prs: {} }, 'me', new Date());
+  const profile = { org: 'o', ghAccount: 'me', postingMode: 'post' as const, knowledgeGraph: null, ruleSources: [], postSuggestions: false, linkHosts: [], skills: [] };
+  const r = await findDue(gh, profile, { prs: {} }, 'me');
   assert.deepEqual(r.due, []);
   assert.match(r.skipped[0]!.why, /^blocked: your pending review 9 \(commit abcdef12\)/);
 });
@@ -127,7 +127,7 @@ test("Sous's recorded reply wrappers are not your review of the head; your own i
   assert.equal(pushScope({ head: 'h1', patchId: 'a' }, { compareStatus: 'ahead', mergeBase: 'm1', patchId: 'b' }), 'full');
 });
 
-const profileO = { org: 'o', ghAccount: 'me', postingMode: 'post' as const, coderabbit: null, knowledgeGraph: null, ruleSources: [], postSuggestions: false, linkHosts: [], skills: [] };
+const profileO = { org: 'o', ghAccount: 'me', postingMode: 'post' as const, knowledgeGraph: null, ruleSources: [], postSuggestions: false, linkHosts: [], skills: [] };
 
 test("a teammate's PR found only because you reviewed it is skipped unless it asked you or one of your teams", async () => {
   const { findDue } = await import('../src/due.ts');
@@ -139,13 +139,12 @@ test("a teammate's PR found only because you reviewed it is skipped unless it as
     if (path.startsWith('repos/o/r/issues/1/timeline')) return JSON.stringify([timeline]);
     if (path.startsWith('user/teams')) return JSON.stringify([[{ slug: 'platform', organization: { login: 'o' } }]]);
     if (path.startsWith('repos/o/r/pulls/1/files')) return JSON.stringify([[{ filename: 'a.ts', patch: '@@ -1 +1 @@\n-a\n+b' }]]);
-    if (path === 'repos/o/r/commits/h') return JSON.stringify({ commit: { committer: { date: '2026-01-01T00:00:00Z' } } });
     return JSON.stringify([[]]);
   };
-  const none = await findDue(ghWith([]), profileO, { prs: {} }, 'me', new Date());
+  const none = await findDue(ghWith([]), profileO, { prs: {} }, 'me');
   assert.deepEqual(none.due, []);
   assert.match(none.skipped[0]!.why, /^not asked:/);
-  const team = await findDue(ghWith([{ event: 'review_requested', requested_team: { slug: 'platform' } }]), profileO, { prs: {} }, 'me', new Date());
+  const team = await findDue(ghWith([{ event: 'review_requested', requested_team: { slug: 'platform' } }]), profileO, { prs: {} }, 'me');
   assert.deepEqual(team.skipped, []);
   assert.equal(team.due[0]!.reason, 'NEW');
 });
@@ -160,19 +159,22 @@ test('a pushed PR prints the merge base Sous recorded and the one now', async ()
     if (path.startsWith('repos/o/r/pulls/1/files')) return JSON.stringify([[{ filename: 'a.ts', patch: '+new' }]]);
     if (path === 'repos/o/r/compare/h0...h1') return JSON.stringify({ status: 'ahead' });
     if (path === 'repos/o/r/compare/main...h1') return JSON.stringify({ merge_base_commit: { sha: 'm2' } });
-    if (path === 'repos/o/r/commits/h1') return JSON.stringify({ commit: { committer: { date: '2026-01-01T00:00:00Z' } } });
     return JSON.stringify([[]]);
   };
-  const r = await findDue(api, profileO, { prs: { 'o/r#1': seen } }, 'me', new Date());
+  const r = await findDue(api, profileO, { prs: { 'o/r#1': seen } }, 'me');
   assert.deepEqual([r.due[0]!.scope, r.due[0]!.seenMergeBase, r.due[0]!.mergeBase], ['incremental', 'm1', 'm2']);
 });
 
-test("a PR waiting on CodeRabbit goes after its org's ready PRs; the cap still picks first", async () => {
-  const { takeOrder } = await import('../src/due.ts');
-  const d = (org: string, id: string, action: 'review' | 'wait' | 'defer') => ({ org, id, gate: action === 'wait' ? { action, recheckSeconds: 180 } : action === 'defer' ? { action, reason: 'x' } : { action } });
-  const orgs = [{ org: 'A', due: [d('A', 'a-wait', 'wait'), d('A', 'a-defer', 'defer'), d('A', 'a-review', 'review')] }, { org: 'B', due: [d('B', 'b-review', 'review')] }];
-  assert.deepEqual(takeOrder(orgs, 3).map((x) => x.id), ['a-review', 'a-wait', 'b-review']);
-  assert.deepEqual(takeOrder(orgs, 1).map((x) => x.id), ['a-wait']);
+test('a stack is reviewed from the bottom, then the oldest PR first; a waiting author still comes before both', async () => {
+  const { stackDepth, takeOrder } = await import('../src/due.ts');
+  const open = new Map([['o/r a', 'main'], ['o/r b', 'a'], ['o/r c', 'b'], ['o/r x', 'y'], ['o/r y', 'x']]);
+  assert.deepEqual(['main', 'a', 'b', 'c'].map((base) => stackDepth(open, 'o/r', base)), [0, 1, 2, 3]);
+  assert.equal(stackDepth(open, 'o/other', 'b'), 0, 'another repo');
+  assert.equal(stackDepth(open, 'o/r', 'x'), 2, 'a loop ends');
+  const item = (number: number, depth: number, reason: DueItem['reason'] = 'NEW') => ({ org: 'o', repo: 'o/r', reason, number, depth, threads: [] as unknown[] }) as DueItem;
+  const due = [item(9, 2), item(8, 1), item(7, 0), item(3, 0), item(5, 3, 'PUSHED')].sort(byPriority);
+  assert.deepEqual(due.map((d) => d.number), [5, 3, 7, 8, 9]);
+  assert.deepEqual(takeOrder([{ due }, { due: [item(1, 0)] }], new Set(['o/r#7'])).map((d) => d.number), [5, 3, 8, 9, 1], 'org by org, without what the run had');
 });
 
 test('your thread replies never read as your review of the head; an inline review of yours still does', async () => {

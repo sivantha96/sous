@@ -8,13 +8,11 @@ import { prLockHolder, touchLocks } from './state.ts';
 import { hiddenInDiff, stripHidden } from './hidden.ts';
 import { CODEOWNERS_PATHS, parseCodeowners, unownedChanges } from './owners.ts';
 import { dropBotBoilerplate } from './boilerplate.ts';
-import { limitNotice, reaskDue, REASK_BODY } from './reask.ts';
 import { findSkill } from './skills.ts';
 import { changedPatches, conventionsFor, diffFiles, diffSizes, fetchArgs, fetchLocked, filesIn, generatedGlobs, headMove, parseNumstat, prefetchBase, sameHead, type HeadMove } from './checkout.ts';
 import { helpFor } from './help.ts';
 import { findDue, mapLimit, patchId, RUN_BUDGET_MINUTES, takeOrder } from './due.ts';
 import { changedNames, relevant, renderContext, trimBullet, type Comment, type ContextInput } from './context.ts';
-import { pollGate } from './gate.ts';
 import { get, getAll, ghFor, send, whoami } from './gh.ts';
 import { appendLine, focusPath, meDir, orgDir, readJson, sousHome, writeJson } from './home.ts';
 import { buildDenylist, findLeaks } from './leak.ts';
@@ -32,7 +30,7 @@ import { statSync } from 'node:fs';
 import { diffTerms, factState, generalOnly, parseBullets, pinBullet, scopeMatches, searchMemory, type Bullet, type Cite } from './memory.ts';
 import { gapSeconds, sleepGaps } from './usage.ts';
 import { AI_CONFIG, CONVENTION_FILES, isNoise, sparsePatterns } from './noise.ts';
-import { askByHand, askedByHand, askedEver, askedYou, emptyPr, keyIn, loadState, logEvent, prKey, readEvents, repoArg, releaseLock, releasePrLock, saveState, takeLock, takePrLock, watchedOrg, type LoggedEvent } from './state.ts';
+import { askByHand, askedByHand, askedEver, askedYou, emptyPr, keyIn, loadState, logEvent, prKey, readEvents, repoArg, releaseLock, prLocksHeld, learnDue, recordLearnRound, releasePrLock, saveState, takeLock, takePrLock, watchedOrg, type LoggedEvent } from './state.ts';
 
 const run = promisify(execFile);
 
@@ -126,11 +124,17 @@ function memoryBullets(org: string): Bullet[] {
   return generalOnly(out, buildDenylist());
 }
 
+/** Minutes since a run began. */
+function minutesInto(started: string): number {
+  if (Number.isNaN(Date.parse(started))) throw new Error('--started takes the run\'s start as an ISO time');
+  return (Date.now() - Date.parse(started)) / 60_000;
+}
+
 const commands: Record<string, (args: string[]) => Promise<number>> = {
   async init() {
     mkdirSync(meDir(), { recursive: true });
     const path = join(sousHome(), 'config.json');
-    if (!existsSync(path)) saveConfig({ orgs: [], paused: false, maxReviewsPerRun: 3, attribution: 'From the AI reviewer', evalBudgetPerDay: 15, maxCommentsPerReview: 10 });
+    if (!existsSync(path)) saveConfig({ orgs: [], paused: false, maxReviewsPerRun: 6, attribution: 'From the AI reviewer', evalBudgetPerDay: 15, maxCommentsPerReview: 10 });
     await gitInit(meDir());
     print({ home: sousHome() });
     return 0;
@@ -142,15 +146,6 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     if (sub !== 'add' || !org) throw new Error('usage: sous org add <org> [--account <gh login>] [--draft]');
     const account = values.account ?? (await run('gh', ['api', 'user', '--jq', '.login'])).stdout.trim();
     const gh = await ghFor(account);
-    // Detect CodeRabbit from the check runs on the org's most recent PRs.
-    const recent = await get<{ items: { number: number; repository_url: string }[] }>(gh, `search/issues?per_page=5&q=${encodeURIComponent(`is:pr org:${org}`)}`);
-    let coderabbit = false;
-    for (const pr of recent.items) {
-      const repo = pr.repository_url.split('/repos/')[1]!;
-      const pull = await get<{ head: { sha: string } }>(gh, `repos/${repo}/pulls/${pr.number}`);
-      const runs = await get<{ total_count: number }>(gh, `repos/${repo}/commits/${pull.head.sha}/check-runs?check_name=CodeRabbit`);
-      if (runs.total_count > 0) coderabbit = true;
-    }
     const dir = orgDir(org);
     for (const sub of ['rules', 'candidates', 'system', 'examples', 'replay', 'drafts']) mkdirSync(join(dir, sub), { recursive: true });
     const existing = existsSync(join(dir, 'profile.json')) ? loadProfile(org) : null;
@@ -158,7 +153,6 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       org,
       ghAccount: account,
       postingMode: values.draft ? 'draft' : (existing?.postingMode ?? 'post'),
-      coderabbit: coderabbit ? { login: 'coderabbitai[bot]', checkName: 'CodeRabbit' } : null,
       knowledgeGraph: existing?.knowledgeGraph ?? null,
       ruleSources: existing?.ruleSources ?? [],
       postSuggestions: existing?.postSuggestions ?? false,
@@ -178,15 +172,14 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
 
   async due(args) {
     const { values } = parseArgs({ args, options: { org: { type: 'string' }, lock: { type: 'string' }, started: { type: 'string' }, done: { type: 'string', multiple: true } } });
-    if (values.started && Number.isNaN(Date.parse(values.started))) throw new Error('due: --started takes the run\'s start as an ISO time');
     const config = loadConfig();
     // GitHub org names ignore case; the lock, state and events use config's spelling.
     const only = values.org ? watchedOrg(config.orgs, values.org) : undefined;
     if (values.org && !only) throw new Error(`${values.org} is not a watched org; run \`sous org add ${values.org}\``);
     const started = new Date();
-    // A run takes one batch after another, so an hourly schedule still clears a busy hour. Past the budget it takes no
+    // A run works through the whole queue, so an hourly schedule still clears a busy hour. Past the budget it takes no
     // more: what it has started must end, and its lock be free, before the next run.
-    const minutes = values.started ? (started.getTime() - Date.parse(values.started)) / 60_000 : 0;
+    const minutes = values.started ? minutesInto(values.started) : 0;
     if (minutes >= RUN_BUDGET_MINUTES) {
       print({ take: [], stop: `${Math.round(minutes)} minutes into the run; the next run takes the rest` });
       return 0;
@@ -217,7 +210,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
         out.push({ org, blocked: why, paused: isPaused(config, org), postingMode: profile.postingMode, due: [], skipped: [] });
         continue;
       }
-      const { due, skipped, rebased } = await findDue(gh, profile, loadState(org), me, started);
+      const { due, skipped, rebased } = await findDue(gh, profile, loadState(org), me);
       for (const s of skipped) logEvent(org, 'skipped', s);
       // A rebase that changes nothing: record the new head, no review needed.
       if (rebased.length) {
@@ -229,14 +222,11 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
         }
         saveState(org, state);
       }
-      for (const d of due.filter((d) => d.gate.action === 'defer')) logEvent(org, 'deferred', { pr: prKey(d.repo, d.number), head: d.head });
       out.push({ org, paused: isPaused(config, org), postingMode: profile.postingMode, due, skipped });
     }
-    // Pick this run's reviews in code, so the cap holds whatever the prompt says.
     // `--done`: PRs this run already took, whatever came of them, so a skipped or failed one is not taken again.
     const done = new Set((values.done ?? []).map((k) => k.toLowerCase()));
-    const take = takeOrder(out.map((o) => ({ ...o, due: o.due.filter((d) => !done.has(prKey(d.repo, d.number).toLowerCase())) })), config.maxReviewsPerRun);
-    print({ take: take.map((d) => ({ ...d, paused: isPaused(config, d.org) })), orgs: out });
+    print({ parallel: config.maxReviewsPerRun, take: takeOrder(out, done), orgs: out.map(({ due, ...o }) => ({ ...o, due: due.length })) });
     return 0;
   },
 
@@ -253,26 +243,30 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
   },
 
   /** Releases the run lock `sous due --lock` took, when this session holds it. */
-  /** Claims one PR for this session's review; exits 3 when another session is reviewing it. */
+  /**
+   * Claims one PR for this session's review; exits 3 when another session is reviewing it. With `--started`, a run's
+   * claim is refused past the run's time (exit 5) or while it already has `maxReviewsPerRun` going (exit 6), so both
+   * limits hold whatever the prompt says.
+   */
   async 'pr-lock'(args) {
-    const [org, rawRepo, n, session, head] = args;
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { started: { type: 'string' } } });
+    const [org, rawRepo, n, session] = positionals;
     const repo = rawRepo && org ? repoArg(org, rawRepo) : rawRepo;
-    if (!org || !repo || !n || !session) throw new Error('usage: sous pr-lock <org> <owner/repo> <number> <session id> [head]');
+    if (!org || !repo || !n || !session) throw new Error('usage: sous pr-lock <org> <owner/repo> <number> <session id> [--started <run start ISO time>]');
     const key = prKey(repo, Number(n));
-    const lock = takePrLock(org, key, session);
-    if (lock.ok && head) {
-      // Claimed at the head `due` listed: a push since then means the author is still working, so the next run reviews the settled head.
-      const gh = await ghFor(loadProfile(org).ghAccount);
-      const now = (await get<{ head: { sha: string } }>(gh, `repos/${repo}/pulls/${n}`)).head.sha;
-      if (!sameHead(now, head)) {
-        releasePrLock(org, key, session);
-        // A sha that names no commit is the caller's typo, never the author's push.
-        if (!(await get(gh, `repos/${repo}/commits/${head}`).then(() => true, () => false))) throw new Error(`pr-lock: ${head} is not a commit in ${repo}; pass due's head as printed`);
-        logEvent(org, 'deferred', { pr: key, head, now, why: 'pushed since due' });
-        print({ pr: key, deferred: true, now });
-        return 4;
+    if (values.started) {
+      const minutes = minutesInto(values.started);
+      if (minutes >= RUN_BUDGET_MINUTES) {
+        print({ pr: key, ok: false, stop: `${Math.round(minutes)} minutes into the run; the next run takes the rest` });
+        return 5;
+      }
+      const max = loadConfig().maxReviewsPerRun;
+      if (prLocksHeld(org, session, key) >= max) {
+        print({ pr: key, ok: false, full: `${max} reviews are going; claim this one when one of them is done` });
+        return 6;
       }
     }
+    const lock = takePrLock(org, key, session);
     print({ pr: key, ...lock });
     return lock.ok ? 0 : 3;
   },
@@ -314,26 +308,25 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     return 0;
   },
 
-  /** Claims an org's learning round, which runs after its run lock is free; exits 3 when another session is still learning. */
+  /**
+   * Claims an org's learning round, which runs after its run lock is free; exits 3 when another session is still
+   * learning. With `--every <hours>` (scheduled runs) it also exits 3 when the last such round began less than that
+   * long ago, and prints `since`: the time that round began, which this one covers from.
+   */
   async 'learn-lock'(args) {
-    const [org, session] = args;
-    if (!org || !session) throw new Error('usage: sous learn-lock <org> <session>');
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { every: { type: 'string' } } });
+    const [org, session] = positionals;
+    const every = Number(values.every ?? 0);
+    if (!org || !session || !(every >= 0)) throw new Error('usage: sous learn-lock <org> <session> [--every <hours>]');
+    const last = values.every === undefined ? null : learnDue(org, every);
+    if (last && !last.due) {
+      print({ org, ok: false, notDue: `the last round began at ${last.since}; the next covers this run too` });
+      return 3;
+    }
     const lock = takeLock(org, session, new Date(), 'learn');
-    print({ org, ...lock });
+    if (lock.ok && last) recordLearnRound(org);
+    print({ org, ...lock, ...(last ? { since: last.since } : {}) });
     return lock.ok ? 0 : 3;
-  },
-
-  /** Polls CodeRabbit for one PR until it can be reviewed. One call stays under 7 minutes. */
-  async gate(args) {
-    const [org, rawRepo, n, head, startedAt] = args;
-    const repo = rawRepo && org ? repoArg(org, rawRepo) : rawRepo;
-    if (!org || !repo || !n || !head) throw new Error('usage: sous gate <org> <owner/repo> <number> <head> [run-started-at]');
-    const profile = loadProfile(org);
-    const gh = await ghFor(profile.ghAccount);
-    const result = await pollGate(gh, profile, repo, Number(n), head, startedAt ? new Date(startedAt) : new Date(), { sleep, budgetMs: 7 * 60_000 });
-    if (result.action === 'defer') logEvent(org, 'deferred', { pr: prKey(repo, Number(n)), head: result.head, why: result.reason, stage: 'gate' });
-    print(result);
-    return 0;
   },
 
   /** Read-only checkout of the PR head. Nothing in it is ever run. */
@@ -1134,51 +1127,6 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
         .filter((c) => pr.commentIds.includes(c.id) && !c.in_reply_to_id && !pr.replyIds.includes(c.id))
         .map((c) => ({ id: c.id, path: c.path, line: c.line, outdated: c.line === null, resolved: resolved.has(c.id), sousHasLastWord: sousHasLastWord(comments, pr, c.id), body: c.body.split('\n\n')[0], sous: hasMarker(c.body) })),
     });
-    return 0;
-  },
-
-  /**
-   * Asks CodeRabbit to review a commit it skipped at its rate limit: posts `@coderabbitai review` as you,
-   * once per commit, when the PR is open, the notice's wait is over, the head has not moved since, and
-   * CodeRabbit has not reviewed since. Prints why when it does not ask.
-   */
-  async reask(args) {
-    const [org, rawRepo, n] = args;
-    const repo = rawRepo && org ? repoArg(org, rawRepo) : rawRepo;
-    if (!org || !repo || !n) throw new Error('usage: sous reask <org> <owner/repo> <number>');
-    const config = loadConfig();
-    const profile = loadProfile(org);
-    const key = prKey(repo, Number(n));
-    const skip = (why: string) => {
-      print({ pr: key, asked: false, why });
-      return 0;
-    };
-    if (!profile.coderabbit) return skip('this org has no CodeRabbit');
-    if (isPaused(config, org) || profile.postingMode === 'draft') return skip('posting is paused or in draft mode');
-    if (!watchedOrg(config.orgs, org) || !repo.toLowerCase().startsWith(`${org.toLowerCase()}/`)) throw new Error(`${repo} is not in a watched org; not posting`);
-    const gh = await ghFor(profile.ghAccount);
-    const pull = await get<{ state: string; head: { sha: string } }>(gh, `repos/${repo}/pulls/${n}`);
-    const head = pull.head.sha;
-    const comments = await getAll<{ user: { login: string } | null; body: string | null; created_at: string; updated_at?: string }>(gh, `repos/${repo}/issues/${n}/comments?per_page=100`);
-    const reviews = await getAll<{ user: { login: string } | null; submitted_at?: string }>(gh, `repos/${repo}/pulls/${n}/reviews?per_page=100`);
-    const headAt = (await get<{ commit: { committer: { date: string } } }>(gh, `repos/${repo}/commits/${head}`)).commit.committer.date;
-    const askedFile = join(orgDir(org), 'reasked.json');
-    const asked = readJson<Record<string, string>>(askedFile, {});
-    const due = reaskDue({
-      open: pull.state === 'open',
-      headAt,
-      notice: limitNotice(comments, profile.coderabbit.login),
-      reviewedAt: reviews.flatMap((r) => (r.user?.login === profile.coderabbit!.login && r.submitted_at ? [r.submitted_at] : [])),
-      askedAt: comments.filter((c) => (c.body ?? '').trim().toLowerCase() === REASK_BODY).map((c) => c.created_at),
-      askedHead: asked[key.toLowerCase()] === head,
-      now: new Date(),
-    });
-    if (!due.ask) return skip(due.why);
-    // Recorded before the post: a post whose reply is lost must never be made twice.
-    writeJson(askedFile, { ...asked, [key.toLowerCase()]: head });
-    await send(gh, 'POST', `repos/${repo}/issues/${n}/comments`, { body: REASK_BODY });
-    logEvent(org, 'reasked', { pr: key, head });
-    print({ pr: key, asked: true, head });
     return 0;
   },
 

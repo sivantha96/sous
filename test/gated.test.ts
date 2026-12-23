@@ -3,7 +3,6 @@ import { test } from 'node:test';
 import { dropBotBoilerplate } from '../src/boilerplate.ts';
 import { plan } from '../src/plan.ts';
 import { bodyLines, buildReview, LintError, type Draft } from '../src/post.ts';
-import { limitNotice, reaskDue, REASK_BODY } from '../src/reask.ts';
 
 test("a test file's name and size raise no risk and add no lens; the code file beside it still does", () => {
   const opts = { stacked: false, orgRules: true };
@@ -50,32 +49,6 @@ test("a bot's collapsed boilerplate is dropped, nested blocks included; blocks t
   assert.deepEqual(dropBotBoilerplate(open), { text: open, removed: 0 });
 });
 
-const at = (min: number) => new Date(Date.UTC(2026, 11, 1, 10, min)).toISOString();
-const notice = (min: number, body = 'You are rate limited by coderabbit.ai. Next included review available in 12 minutes.') => ({ user: { login: 'coderabbitai[bot]' }, body, created_at: at(min) });
-
-test("CodeRabbit's limit notice gives when it was posted and how long to wait", () => {
-  assert.deepEqual(limitNotice([notice(0)], 'coderabbitai[bot]'), { at: at(0), minutes: 12 });
-  assert.deepEqual(limitNotice([notice(0), notice(30, 'Rate limited by CodeRabbit: available in 1 hour and 5 minutes')], 'coderabbitai[bot]'), { at: at(30), minutes: 65 });
-  assert.deepEqual(limitNotice([notice(0, 'rate limited by coderabbit')], 'coderabbitai[bot]'), { at: at(0), minutes: 60 });
-  assert.equal(limitNotice([{ ...notice(0), user: { login: 'someone' } }], 'coderabbitai[bot]'), null);
-  assert.equal(limitNotice([{ ...notice(0), body: 'Walkthrough of the change' }], 'coderabbitai[bot]'), null);
-});
-
-test('CodeRabbit is asked again once per commit, only after the limit lifts, on an open PR at the same head it has not reviewed since', () => {
-  const base = { open: true, headAt: at(-5), notice: { at: at(0), minutes: 12 }, reviewedAt: [at(-60)], askedAt: [], askedHead: false };
-  assert.deepEqual(reaskDue({ ...base, now: new Date(at(13)) }), { ask: false, why: `the limit lifts at ${at(14)}` });
-  assert.deepEqual(reaskDue({ ...base, now: new Date(at(14)) }), { ask: true });
-  const later = new Date(at(40));
-  assert.equal(reaskDue({ ...base, askedHead: true, now: later }).ask, false, 'asked once for this commit');
-  assert.equal(reaskDue({ ...base, askedAt: [at(20)], now: later }).ask, false, 'someone already asked by hand');
-  assert.equal(reaskDue({ ...base, askedAt: [at(-30)], now: later }).ask, true, 'an ask before the notice is for an older commit');
-  assert.equal(reaskDue({ ...base, headAt: at(5), now: later }).ask, false, 'the head moved');
-  assert.equal(reaskDue({ ...base, open: false, now: later }).ask, false);
-  assert.equal(reaskDue({ ...base, reviewedAt: [at(20)], now: later }).ask, false, 'CodeRabbit reviewed since');
-  assert.equal(reaskDue({ ...base, notice: null, now: later }).ask, false);
-  assert.equal(REASK_BODY, '@coderabbitai review');
-});
-
 const head = 'a'.repeat(40);
 const files = [{ filename: 'src/a.ts', patch: '@@ -1,2 +1,4 @@\n a\n+b\n+c\n d' }];
 const nit = { severity: 'nit' as const, path: 'src/a.ts', line: 2, body: 'rename to `count`' };
@@ -98,10 +71,4 @@ test('the review body says what a partial review did not read and lists the poin
   assert.throws(() => build({ bodyPoints: ['   '] }), /no findings/);
   // The body is linted like a comment.
   assert.throws(() => build({ findings: [nit], bodyPoints: ['Please add testing notes.'] }), (e: Error) => e instanceof LintError && /review body: please\/sorry/.test(e.message));
-});
-
-test("CodeRabbit's notice is dated by its last edit, and a file-count skip is no limit", () => {
-  assert.deepEqual(limitNotice([{ ...notice(0), updated_at: at(40) }], 'coderabbitai[bot]'), { at: at(40), minutes: 12 });
-  const skip = '<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n> ## Review skipped\n> This PR contains 439 files, which is 289 over the limit of 150.';
-  assert.equal(limitNotice([notice(0, skip)], 'coderabbitai[bot]'), null);
 });

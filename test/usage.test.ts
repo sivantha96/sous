@@ -27,6 +27,8 @@ test('an agent ran from its first to its last timestamp; lines without one are s
   const at = (t: string) => JSON.stringify({ type: 'assistant', timestamp: t });
   assert.equal(spanSeconds([at('2026-11-05T10:00:00Z'), '{"type":"session-owner"}', 'not json', at('2026-11-05T10:02:30Z')].join('\n')), 150);
   assert.equal(spanSeconds(at('2026-11-05T10:00:00Z')), 0);
+  const inherited = JSON.stringify({ type: 'attachment', timestamp: '2026-11-05T09:00:00Z' });
+  assert.equal(spanSeconds([inherited, at('2026-11-05T10:00:00Z'), at('2026-11-05T10:01:00Z')].join('\n')), 60, "a subagent's first line carries the session's start");
 });
 
 test('a floor costs only what came after it, so a second review in one session is counted alone', async () => {

@@ -37,11 +37,12 @@ test('every agent with the shared tools paragraph is told to quote paths with pa
   for (const name of ['lens', 'verifier', 'writer', 'reply-judge', 'signal-collector']) has(agent(name), "'apps/web/app/(app)/page.tsx'");
 });
 
-test('review and run: head checks carry the session, an empty increment ends early, and a rate-limited PR is re-asked', () => {
+test('review and run: head checks carry the session, an empty increment ends early, and nothing holds a PR back', () => {
   const review = read('.claude/commands/review.md');
   has(review, '--session ${CLAUDE_SESSION_ID}', 'never `run_in_background`', 'baseOnly: true', '`nothingNew`', 'On exit 4 the PR moved before any stage ran', 'A push never stops a review', '`tooLarge`', '--diff <the checkout', './bin/sous prepare <org> <repo> <n> <head> <base>', 'the `contextFile`, `tree`, `diffFile` and `sinceDiffFile`', '`ESCALATE`', './bin/sous no-findings <org> <repo> <n> <head>', 'never `cd` or glob');
   const run = read('.claude/commands/run.md');
-  has(run, './bin/sous reask <org> <repo> <n>', '${CLAUDE_SESSION_ID} <head>', 'Review every PR in `take` at the same time', '--started <run start time> --done <owner/repo#n>', 'never schedule another run', 'never hand a PR to a `general-purpose`', 'never poll for their files');
+  has(run, '${CLAUDE_SESSION_ID} --started <run start time>', 'Keep `parallel` PRs going', 'never wait for a group to finish', 'Nothing holds a PR back', '--started <run start time> --done <owner/repo#n>', 'never schedule another run', 'Never hand a PR to a `general-purpose`', 'never poll for their files');
   assert.ok(run.indexOf('./bin/sous unlock <org>') < run.indexOf('/learn-round <org> <run start time>'), 'the run lock is free before the learning round');
-  has(read('.claude/commands/learn-round.md'), 'medianPaidTokensPerReview', './bin/sous learn-lock <org>', '--learn');
+  has(read('.claude/commands/learn-round.md'), 'medianPaidTokensPerReview', './bin/sous learn-lock <org>', '--every 3', '--learn');
+  for (const text of [review, run]) assert.doesNotMatch(text, /sous (gate|reask)\b/);
 });
