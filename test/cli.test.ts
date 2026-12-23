@@ -165,16 +165,17 @@ test('post refuses at once when your own pending review blocks posting', () => {
   assert.match(r.err, /pending review 7/);
 });
 
-test('headcheck exits 0 on the same head, and 4 with a moved event on a new one', () => {
+test('headcheck exits 0 on the same head, and on a new one too, with a moved event', () => {
   const c = cli();
   const [a, b] = ['a'.repeat(40), 'b'.repeat(40)];
   const same = c.run(['headcheck', 'o', 'o/r', '1', a, 'verifier'], { 'repos/o/r/pulls/1': { state: 'open', base: { ref: 'main' }, head: { sha: a } } });
   assert.equal(same.code, 0, same.err);
   assert.deepEqual(same.json(), { moved: false });
   assert.equal(c.events().length, 0);
-  const moved = c.run(['headcheck', 'o', 'o/r', '1', a, 'verifier', '--stack', 'o/r:part-1'], { 'repos/o/r/pulls/1': { state: 'open', base: { ref: 'main' }, head: { sha: b } } });
-  assert.equal(moved.code, 4);
-  assert.deepEqual([c.events().at(-1).type, c.events().at(-1).now, c.events().at(-1).stage, c.events().at(-1).stack], ['moved', b, 'verifier', 'o/r:part-1']);
+  const moved = c.run(['headcheck', 'o', 'o/r', '1', a, 'verifier'], { 'repos/o/r/pulls/1': { state: 'open', base: { ref: 'main' }, head: { sha: b } } });
+  assert.equal(moved.code, 0, 'a push never stops a review');
+  assert.deepEqual(moved.json(), { moved: true, now: b }, 'with no clone it says only that the PR moved');
+  assert.deepEqual([c.events().at(-1).type, c.events().at(-1).now, c.events().at(-1).stage], ['moved', b, 'verifier']);
 });
 
 test('headcheck compares the first 12 characters, so a head mistyped after them is no move; a closed PR logs a moved event', () => {

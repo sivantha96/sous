@@ -23,7 +23,7 @@ Only the engine lives here. Everything Sous learns lives in `~/.sous` on your ma
 ## Schedules and hand reviews
 
 - **One schedule per org.** `/run <org>` reviews only that org's PRs: those that request your review and your own open PRs (as a comment, since GitHub refuses "request changes" on your own PR), so each org gets its own task and interval. `/run` with no org covers every org in one task.
-- **No overlap.** `/run` takes a lock on each org it covers (`sous due --lock`), so a run that is still working when the next one starts keeps that org; the next run skips it. A run that dies leaves the lock, which expires after 90 minutes.
+- **No overlap.** `/run` takes a lock on each org it covers (`sous due --lock`), so a run that is still reviewing when the next one starts keeps that org; the next run skips it. The lock is released before the learning round, which has its own. A run that dies leaves the lock, which expires after 90 minutes.
 - **Cap.** `maxReviewsPerRun` applies to each run, so with one schedule per org it is a cap per org.
 - **By hand.** `/review <PR link>` reviews one PR now, whether or not it is due and whoever asked for review: it records the request with `sous ask`, which only the main session can run. Its cost and problems go through the same learning round as a scheduled run.
 - **Questions.** A run never stops to ask. Its doubts go to `questions.md`, each written with its background first (`prompts/question-format.md`), and `/learn` asks them one at a time.
@@ -34,7 +34,9 @@ Only the engine lives here. Everything Sous learns lives in `~/.sous` on your ma
 |---|---|
 | `sous due` | Finds PRs due in every org (or one with `--org`), reads CodeRabbit's state, picks this run's PRs (capped by `maxReviewsPerRun`). No model tokens. A PR is due when it is new, was pushed, has replies on Sous's threads, or was re-requested by someone else after Sous's last review with no push (`REREQUESTED`). An org whose gh account can't sign in is listed as `blocked`; a PR that errors is listed as skipped, and the rest still run. With `--lock <session>`, an org another run holds is listed as `locked` |
 | `sous ask` | Records a hand review, so `sous post` may post on a PR that never asked for you. Main session only |
-| `sous unlock` | Releases the run lock `sous due --lock` took, when the given session holds it |
+| `sous unlock` | Releases the run lock `sous due --lock` took, when the given session holds it; `--learn` releases the learning round's lock |
+| `sous learn-lock` | Claims an org's learning round, which runs after the run lock is free so it never holds up the next run |
+| `sous headcheck` | Whether a PR still sits at the head a review read, and which of its files a push changed since. A push never stops a review: `sous post` comments on the head that was read (or the new one after a force push) and leaves the changed files to the next run |
 | `sous gate` | Waits for CodeRabbit on one PR, polling every 3 minutes |
 | `sous reask` | Asks CodeRabbit to review a commit it skipped at its rate limit: posts `@coderabbitai review` as you, once per commit, after the limit has lifted |
 | `sous checkout` | Read-only worktree of a PR head, without `.claude/`, `.mcp.json` and other AI-config paths (their changes are reviewed from the diff, their base copies read with `git show`). Also lists added lines that carry invisible or bidi characters (`hiddenCharacters`) |

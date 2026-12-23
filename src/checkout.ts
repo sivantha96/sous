@@ -76,6 +76,37 @@ export const parseNumstat = (out: string): { path: string; added: number; delete
     return { path: path.join('\t'), added: Number(a) || 0, deleted: Number(d) || 0 };
   });
 
+/** What a push did to a PR whose review was already under way. */
+export interface HeadMove {
+  /** The reviewed head is no longer part of the PR (a force push or rebase), so GitHub takes no comment on it. */
+  rewritten: boolean;
+  /** The PR's files whose content differs between the two heads: the next review reads them, this one says nothing about them. */
+  touched: string[];
+}
+
+/** Compares the reviewed head with the one the PR has now. Files only the base changed are not the PR's, so they never count. */
+export async function headMove(git: (...args: string[]) => Promise<string>, base: string, reviewed: string, now: string): Promise<HeadMove> {
+  const names = (out: string) => out.split('\n').filter(Boolean);
+  const own = async (sha: string) => names(await git('diff', '--name-only', '--no-renames', `origin/${base}...${sha}`));
+  const [rewritten, before, after, differs] = await Promise.all([
+    git('merge-base', '--is-ancestor', reviewed, now).then(() => false, () => true),
+    own(reviewed),
+    own(now),
+    git('diff', '--name-only', '--no-renames', reviewed, now).then(names),
+  ]);
+  const pr = new Set([...before, ...after]);
+  return { rewritten, touched: differs.filter((f) => pr.has(f)) };
+}
+
+/** A `git diff` output as GitHub's files API gives it: one patch per file, from its first hunk; none for a binary file. */
+export function diffFiles(diff: string): { filename: string; patch?: string }[] {
+  return diff.split(/^(?=diff --git )/m).flatMap((part) => {
+    const filename = /^diff --git a\/.+? b\/(.+)$/m.exec(part)?.[1];
+    const hunk = part.search(/^@@ /m);
+    return filename ? [{ filename, ...(hunk >= 0 ? { patch: part.slice(hunk).replace(/\n$/, '') } : {}) }] : [];
+  });
+}
+
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**

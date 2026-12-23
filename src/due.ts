@@ -1,5 +1,5 @@
 import type { Profile } from './config.ts';
-import { gate, readCodeRabbit, type GateResult } from './gate.ts';
+import { gate, readCodeRabbit, unansweredBotComment, type GateResult, type InlineComment } from './gate.ts';
 import { get, getAll, type Gh } from './gh.ts';
 import { hasMarker } from './post.ts';
 import { askedByHand, askedEver, prKey, type OrgState } from './state.ts';
@@ -25,23 +25,6 @@ export interface DueItem {
   /** On a pushed PR: the merge base Sous recorded and the one now, so a learning round can tell why a push was reviewed in full. */
   seenMergeBase?: string;
   mergeBase?: string;
-  /** `<repo>:<head branch of the stack's bottom PR>` when this PR is part of a stack of open PRs. */
-  stack?: string;
-}
-
-/**
- * The stack an open PR belongs to: its base is another open PR's head branch, or its head branch is
- * another's base. Named by the bottom PR's head branch, the one whose base no open PR has as its head.
- */
-export function stackOf(pulls: { number: number; head: { ref: string }; base: { ref: string } }[], n: number): string | null {
-  const byHead = new Map(pulls.map((p) => [p.head.ref, p]));
-  let at = pulls.find((p) => p.number === n);
-  if (!at) return null;
-  const stacked = byHead.has(at.base.ref) || pulls.some((p) => p.base.ref === at!.head.ref);
-  if (!stacked) return null;
-  // Walk down to the bottom; the hop limit ends a loop of branches based on each other.
-  for (let hops = 0; hops < pulls.length && byHead.has(at.base.ref); hops++) at = byHead.get(at.base.ref)!;
-  return at.head.ref;
 }
 
 /**
@@ -171,13 +154,6 @@ export async function findDue(gh: Gh, profile: Profile, state: OrgState, me: str
       skipped.push({ pr: prKey(repo, item.number), why: `error: ${(e as Error).message.slice(0, 200)}` });
     }
   });
-  // Mark stacks, so the run can stop the other parts of one the author is still re-pushing.
-  const openPulls = new Map<string, Promise<Parameters<typeof stackOf>[0]>>();
-  for (const d of due) {
-    if (!openPulls.has(d.repo)) openPulls.set(d.repo, getAll<Parameters<typeof stackOf>[0][number]>(gh, `repos/${d.repo}/pulls?state=open&per_page=100`).catch(() => []));
-    const root = stackOf(await openPulls.get(d.repo)!, d.number);
-    if (root) d.stack = `${d.repo}:${root}`;
-  }
   return { due: due.sort(byPriority), skipped, rebased };
 
   async function one(item: SearchItem, repo: string): Promise<void> {
@@ -186,7 +162,9 @@ export async function findDue(gh: Gh, profile: Profile, state: OrgState, me: str
     if (pull.draft) return;
     if (pull.user.type === 'Bot') return void skipped.push({ pr: key, why: 'bot author' });
     const seen = state.prs[key];
-    const threads = seen?.commentIds.length ? threadSignals(await getAll<PrComment>(gh, `repos/${repo}/pulls/${item.number}/comments?per_page=100`), seen, me, pull.user.login === me) : [];
+    let read: Promise<(PrComment & InlineComment)[]> | undefined;
+    const comments = () => (read ??= getAll<PrComment & InlineComment>(gh, `repos/${repo}/pulls/${item.number}/comments?per_page=100`));
+    const threads = seen?.commentIds.length ? threadSignals(await comments(), seen, me, pull.user.login === me) : [];
     const pushed = classify(state, repo, item.number, pull.head.sha);
     if (!pushed && seen?.reviewedAt && requested.has(`${item.repository_url}#${item.number}`)) {
       const events = await getAll<TimelineEvent>(gh, `repos/${repo}/issues/${item.number}/timeline?per_page=100`);
@@ -238,7 +216,7 @@ export async function findDue(gh: Gh, profile: Profile, state: OrgState, me: str
       head: pull.head.sha,
       base: pull.base.ref,
       reason,
-      gate: gate({ enabled: profile.coderabbit !== null, signal, pushedAt, runStartedAt, now: new Date() }),
+      gate: gate({ enabled: profile.coderabbit !== null, signal, pushedAt, runStartedAt, now: new Date(), unansweredAt: unansweredBotComment(await comments(), pull.head.sha, pull.user.login) }),
       threads,
       scope,
       ...(scope === 'incremental' && seen ? { since: seen.head } : {}),

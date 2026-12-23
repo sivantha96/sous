@@ -89,6 +89,7 @@ test('the review body says what a partial review did not read and lists the poin
   assert.match(partial.body, /_From Sam's AI reviewer_\n\n<!-- sous:aaaaaaaaaaaa -->$/);
   assert.equal(partial.comments.length, 1);
   assert.deepEqual(bodyLines({ filesRead: 40, filesTotal: 347, commentsCut: 3 }), ['- Sous read 40 of 347 changed files; the rest were not reviewed.', '- 3 more comments were left out by the limit per review.']);
+  assert.deepEqual(bodyLines({ moved: true, head: 'a'.repeat(40) }), ['This review read aaaaaaaaaaaa. Commits pushed after it are reviewed next.']);
   assert.deepEqual(bodyLines({ bodyPoints: ['how was this tested?\nA line on the steps would help.'] }), ['how was this tested? A line on the steps would help.']);
   // A point about the PR alone is a review: a body and no inline comment.
   const only = build({ bodyPoints: ['how was this tested?'] });

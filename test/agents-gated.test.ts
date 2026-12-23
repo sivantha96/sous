@@ -49,8 +49,9 @@ test('every agent with the shared tools paragraph is told to quote paths with pa
 
 test('review and run: head checks carry the session, an empty increment ends early, and a rate-limited PR is re-asked', () => {
   const review = read('.claude/commands/review.md');
-  has(review, '--session ${CLAUDE_SESSION_ID}', 'never `run_in_background`', 'baseOnly: true', '`nothingNew`', 'On exit 4 the PR moved before any stage ran', '`tooLarge`', '--diff <the checkout', "checkout's whole output", 'If the gatherer replies `moved`', 'never `cd` or glob');
+  has(review, '--session ${CLAUDE_SESSION_ID}', 'never `run_in_background`', 'baseOnly: true', '`nothingNew`', 'On exit 4 the PR moved before any stage ran', 'A push never stops a review', '`tooLarge`', '--diff <the checkout', "checkout's whole output", 'If the gatherer replies `stopped`', 'never `cd` or glob');
   const run = read('.claude/commands/run.md');
-  has(run, './bin/sous reask <org> <repo> <n>', '${CLAUDE_SESSION_ID} <head>', '--stack <stack>', 'never hand a PR to a `general-purpose`', 'never poll for their files');
-  has(read('.claude/commands/learn-round.md'), 'medianPaidTokensPerReview');
+  has(run, './bin/sous reask <org> <repo> <n>', '${CLAUDE_SESSION_ID} <head>', 'Review every PR in `take` at the same time', 'never hand a PR to a `general-purpose`', 'never poll for their files');
+  assert.ok(run.indexOf('./bin/sous unlock <org>') < run.indexOf('/learn-round <org> <run start time>'), 'the run lock is free before the learning round');
+  has(read('.claude/commands/learn-round.md'), 'medianPaidTokensPerReview', './bin/sous learn-lock <org>', '--learn');
 });

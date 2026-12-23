@@ -150,17 +150,7 @@ test("a teammate's PR found only because you reviewed it is skipped unless it as
   assert.equal(team.due[0]!.reason, 'NEW');
 });
 
-test('every open PR of a stack carries the stack key, named by the bottom PR; a PR alone has none', async () => {
-  const { stackOf } = await import('../src/due.ts');
-  const pr = (number: number, head: string, base: string) => ({ number, head: { ref: head }, base: { ref: base } });
-  const pulls = [pr(1, 'a', 'main'), pr(2, 'b', 'a'), pr(3, 'c', 'b'), pr(4, 'solo', 'main')];
-  assert.deepEqual([1, 2, 3].map((n) => stackOf(pulls, n)), ['a', 'a', 'a']);
-  assert.equal(stackOf(pulls, 4), null);
-  assert.equal(stackOf([pr(1, 'a', 'main')], 1), null, 'its children closed');
-  assert.equal(stackOf(pulls, 9), null);
-});
-
-test('a pushed PR prints the merge base Sous recorded and the one now, and its stack', async () => {
+test('a pushed PR prints the merge base Sous recorded and the one now', async () => {
   const { findDue, patchId } = await import('../src/due.ts');
   const seen = { ...emptyPr('h0'), reviewedAt: '2026-01-01T00:00:00Z', mergeBase: 'm1', patchId: patchId([{ filename: 'a.ts', patch: '+old' }]) };
   const api = async (args: string[]): Promise<string> => {
@@ -168,14 +158,13 @@ test('a pushed PR prints the merge base Sous recorded and the one now, and its s
     if (path.startsWith('search/')) return JSON.stringify([[{ number: 1, repository_url: 'https://api.github.com/repos/o/r' }]]);
     if (path === 'repos/o/r/pulls/1') return JSON.stringify({ number: 1, title: 't', draft: false, user: { login: 'a', type: 'User' }, head: { sha: 'h1' }, base: { ref: 'main' } });
     if (path.startsWith('repos/o/r/pulls/1/files')) return JSON.stringify([[{ filename: 'a.ts', patch: '+new' }]]);
-    if (path.startsWith('repos/o/r/pulls?state=open')) return JSON.stringify([[{ number: 1, head: { ref: 'part-1' }, base: { ref: 'main' } }, { number: 2, head: { ref: 'part-2' }, base: { ref: 'part-1' } }]]);
     if (path === 'repos/o/r/compare/h0...h1') return JSON.stringify({ status: 'ahead' });
     if (path === 'repos/o/r/compare/main...h1') return JSON.stringify({ merge_base_commit: { sha: 'm2' } });
     if (path === 'repos/o/r/commits/h1') return JSON.stringify({ commit: { committer: { date: '2026-01-01T00:00:00Z' } } });
     return JSON.stringify([[]]);
   };
   const r = await findDue(api, profileO, { prs: { 'o/r#1': seen } }, 'me', new Date());
-  assert.deepEqual([r.due[0]!.scope, r.due[0]!.seenMergeBase, r.due[0]!.mergeBase, r.due[0]!.stack], ['incremental', 'm1', 'm2', 'o/r:part-1']);
+  assert.deepEqual([r.due[0]!.scope, r.due[0]!.seenMergeBase, r.due[0]!.mergeBase], ['incremental', 'm1', 'm2']);
 });
 
 test("a PR waiting on CodeRabbit goes after its org's ready PRs; the cap still picks first", async () => {
