@@ -12,7 +12,7 @@ import { limitNotice, reaskDue, REASK_BODY } from './reask.ts';
 import { findSkill } from './skills.ts';
 import { changedPatches, conventionsFor, diffFiles, diffSizes, fetchArgs, fetchLocked, filesIn, generatedGlobs, headMove, parseNumstat, prefetchBase, sameHead, type HeadMove } from './checkout.ts';
 import { helpFor } from './help.ts';
-import { findDue, mapLimit, patchId, takeOrder } from './due.ts';
+import { findDue, mapLimit, patchId, RUN_BUDGET_MINUTES, takeOrder } from './due.ts';
 import { changedNames, relevant, renderContext, trimBullet, type Comment, type ContextInput } from './context.ts';
 import { pollGate } from './gate.ts';
 import { get, getAll, ghFor, send, whoami } from './gh.ts';
@@ -177,12 +177,20 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
   },
 
   async due(args) {
-    const { values } = parseArgs({ args, options: { org: { type: 'string' }, lock: { type: 'string' } } });
+    const { values } = parseArgs({ args, options: { org: { type: 'string' }, lock: { type: 'string' }, started: { type: 'string' }, done: { type: 'string', multiple: true } } });
+    if (values.started && Number.isNaN(Date.parse(values.started))) throw new Error('due: --started takes the run\'s start as an ISO time');
     const config = loadConfig();
     // GitHub org names ignore case; the lock, state and events use config's spelling.
     const only = values.org ? watchedOrg(config.orgs, values.org) : undefined;
     if (values.org && !only) throw new Error(`${values.org} is not a watched org; run \`sous org add ${values.org}\``);
     const started = new Date();
+    // A run takes one batch after another, so an hourly schedule still clears a busy hour. Past the budget it takes no
+    // more: what it has started must end, and its lock be free, before the next run.
+    const minutes = values.started ? (started.getTime() - Date.parse(values.started)) / 60_000 : 0;
+    if (minutes >= RUN_BUDGET_MINUTES) {
+      print({ take: [], stop: `${Math.round(minutes)} minutes into the run; the next run takes the rest` });
+      return 0;
+    }
     const out = [];
     for (const org of only ? [only] : config.orgs) {
       // --lock <session>: skip an org another run is still working on.
@@ -225,7 +233,9 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       out.push({ org, paused: isPaused(config, org), postingMode: profile.postingMode, due, skipped });
     }
     // Pick this run's reviews in code, so the cap holds whatever the prompt says.
-    const take = takeOrder(out, config.maxReviewsPerRun);
+    // `--done`: PRs this run already took, whatever came of them, so a skipped or failed one is not taken again.
+    const done = new Set((values.done ?? []).map((k) => k.toLowerCase()));
+    const take = takeOrder(out.map((o) => ({ ...o, due: o.due.filter((d) => !done.has(prKey(d.repo, d.number).toLowerCase())) })), config.maxReviewsPerRun);
     print({ take: take.map((d) => ({ ...d, paused: isPaused(config, d.org) })), orgs: out });
     return 0;
   },

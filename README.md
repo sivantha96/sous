@@ -18,13 +18,13 @@ Only the engine lives here. Everything Sous learns lives in `~/.sous` on your ma
 2. `./bin/sous init`
 3. `./bin/sous org add <org>` (add `--draft` to start an org with pending reviews only)
 4. Run Claude Code in this folder and try `/review <PR link>`.
-5. For each org, create a Claude Code desktop scheduled task with this folder as its working directory, the prompt `/run <org>`, and the interval you want (15 minutes is a good start).
+5. For each org, create a Claude Code desktop scheduled task with this folder as its working directory, the prompt `/run <org>`, and an hourly schedule. Never run it more often than once an hour: a run keeps taking the next due PRs until none is left or 40 minutes have passed.
 
 ## Schedules and hand reviews
 
 - **One schedule per org.** `/run <org>` reviews only that org's PRs: those that request your review and your own open PRs (as a comment, since GitHub refuses "request changes" on your own PR), so each org gets its own task and interval. `/run` with no org covers every org in one task.
 - **No overlap.** `/run` takes a lock on each org it covers (`sous due --lock`), so a run that is still reviewing when the next one starts keeps that org; the next run skips it. The lock is released before the learning round, which has its own. A run that dies leaves the lock, which expires after 90 minutes.
-- **Cap.** `maxReviewsPerRun` applies to each run, so with one schedule per org it is a cap per org.
+- **Cap.** `maxReviewsPerRun` is how many PRs a run reviews at the same time. When they are done it takes the next ones, up to 40 minutes into the run.
 - **By hand.** `/review <PR link>` reviews one PR now, whether or not it is due and whoever asked for review: it records the request with `sous ask`, which only the main session can run. Its cost and problems go through the same learning round as a scheduled run.
 - **Questions.** A run never stops to ask. Its doubts go to `questions.md`, each written with its background first (`prompts/question-format.md`), and `/learn` asks them one at a time.
 

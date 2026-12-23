@@ -27,6 +27,9 @@ export interface DueItem {
   mergeBase?: string;
 }
 
+/** How long a run keeps taking new PRs. Runs start at most once an hour and a review takes up to about 20 minutes. */
+export const RUN_BUDGET_MINUTES = 40;
+
 /**
  * This run's reviews, capped in code. A PR still waiting on CodeRabbit goes after its org's ready PRs,
  * so its wait overlaps their reviews instead of holding them. The cap picks first, so the set never changes.
