@@ -80,3 +80,18 @@ test('only the candidates folder and the two documented weak markers demote a bu
   assert.equal(trust('candidates/x.md', '- a lesson (trust: lead)'), 'candidate');
   assert.equal(trust('rules/x.md', '- plain'), 'lead');
 });
+
+test('a scope that names its repo matches by path in that repo, and never loads in another', () => {
+  const bullets = parseBullets('rules/x.md', [
+    '- [scope: o/r: services/api/**, docs/**] Path rule.',
+    '- [scope: o/r: all] Whole repo.',
+    '- [scope: o/other: all] Another repo, about widget.',
+    '- [scope: {infra,docs/decisions}/**] Braces.',
+    '- [scope: services/api/**] No repo.',
+  ].join('\n'));
+  assert.deepEqual(bullets.map((b) => [b.repo, b.scope]), [['o/r', ['services/api/**', 'docs/**']], ['o/r', ['all']], ['o/other', ['all']], [undefined, ['{infra,docs/decisions}/**']], [undefined, ['services/api/**']]]);
+  const at = (path: string, repo: string) => searchMemory(bullets, [path], ['widget'], 40, repo).map((h) => h.bullet.line).sort();
+  assert.deepEqual(at('services/api/src/a.ts', 'O/r'), [1, 2, 5]);
+  assert.deepEqual(at('docs/decisions/a.md', 'o/r'), [1, 2, 4]);
+  assert.deepEqual(at('services/api/src/a.ts', 'o/other'), [3, 5]);
+});

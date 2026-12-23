@@ -5,7 +5,8 @@ import { findLeaks } from './leak.ts';
  *
  *   - [scope: services/api/**, packages/**] the rule or fact (source: core#136 comment) (cite: owner/repo:path@sha12)
  *
- * Scope, source and cite are optional. "Proof: `a`, `b`" is read as unpinned citations, for older bullets.
+ * A scope may start with the repo it belongs to (`owner/repo: services/**, docs/**` or `owner/repo: all`); then it
+ * loads for that repo only. Scope, source and cite are optional. "Proof: `a`, `b`" is read as unpinned citations, for older bullets.
  *
  * Trust: a bullet under `candidates/`, or one marked `(trust: teammate)`, is a candidate: it came
  * from a reply or an inference nobody confirmed. It ranks below the lead's rules at equal score
@@ -22,7 +23,10 @@ export interface Cite {
 export interface Bullet {
   file: string;
   line: number;
+  /** Globs, or `all`, without the repo the scope may start with. */
   scope: string[];
+  /** `owner/repo` when the scope names one: the bullet is about that repo alone. */
+  repo?: string;
   text: string;
   source?: string;
   cites: Cite[];
@@ -47,7 +51,9 @@ export const generalOnly = (bullets: Bullet[], names: string[]): Bullet[] => bul
 export function parseBullets(file: string, content: string): Bullet[] {
   return content.split('\n').flatMap((raw, i) => {
     if (!raw.startsWith('- ')) return [];
-    const scope = SCOPE.exec(raw)?.[1]?.split(',').map((s) => s.trim()).filter(Boolean) ?? [];
+    const [, repo, globs] = /^(?:([\w.-]+\/[\w.-]+):\s*)?([\s\S]*)$/.exec(SCOPE.exec(raw)?.[1] ?? '')!;
+    // A comma inside braces belongs to its glob: `{infra,docs}/**` is one scope.
+    const scope = globs!.split(/,(?![^{]*\})/).map((s) => s.trim()).filter(Boolean).map((s) => (s === '**' ? 'all' : s));
     const cites = [
       ...(CITE.exec(raw)?.[1]?.split(',') ?? []),
       ...(/Proof: (.+)$/.exec(raw)?.[1]?.match(/`[^`]+`/g) ?? []),
@@ -56,15 +62,21 @@ export function parseBullets(file: string, content: string): Bullet[] {
     const source = SOURCE.exec(raw)?.[1];
     const marked = TRUST.exec(raw)?.[1];
     const trust: Trust = /(^|\/)candidates\//.test(file) || marked === 'candidate' || marked === 'teammate' ? 'candidate' : 'lead';
-    return [{ file, line: i + 1, scope, text, ...(source ? { source } : {}), cites, trust, raw }];
+    return [{ file, line: i + 1, scope, ...(repo ? { repo } : {}), text, ...(source ? { source } : {}), cites, trust, raw }];
   });
 }
+
+/** `a{b,c}d` as `abd` and `acd`, which the matching below reads one by one. */
+const expand = (glob: string): string[] => {
+  const m = /^([^{]*)\{([^{}]*)\}(.*)$/.exec(glob);
+  return m ? m[2]!.split(',').flatMap((x) => expand(`${m[1]}${x.trim()}${m[3]}`)) : [glob];
+};
 
 const globRe = (glob: string): RegExp =>
   new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/]*').replace(/\u0000/g, '.*').replace(/\?/g, '.')}$`);
 
 export const scopeMatches = (scope: string[], paths: string[]): boolean =>
-  scope.length === 0 || scope.some((s) => s === 'all' || paths.some((p) => globRe(s).test(p) || p.startsWith(s.replace(/\*.*$/, '')) && s.endsWith('**')));
+  scope.length === 0 || scope.flatMap(expand).some((s) => s === 'all' || paths.some((p) => globRe(s).test(p) || p.startsWith(s.replace(/\*.*$/, '')) && s.endsWith('**')));
 
 /** Names a diff touches: file basenames, exported names, env vars, endpoints, package names. */
 export function diffTerms(files: { filename: string; patch?: string }[]): string[] {
@@ -94,9 +106,11 @@ export interface Hit {
  * `limit` caps the list, but a bullet scoped to paths the PR touches (not `all`) is never cut:
  * otherwise the many `all` rules push a narrowly scoped owner decision off the end.
  */
-export function searchMemory(bullets: Bullet[], paths: string[], terms: string[], limit = 40): Hit[] {
+export function searchMemory(bullets: Bullet[], paths: string[], terms: string[], limit = 40, repo?: string): Hit[] {
   const hits: Hit[] = [];
   for (const b of bullets) {
+    // Another repo's rule says nothing here, whatever words it shares with the diff.
+    if (b.repo && repo && b.repo.toLowerCase() !== repo.toLowerCase()) continue;
     const matchedBy: string[] = [];
     let score = 0;
     if (b.scope.length && scopeMatches(b.scope, paths)) {

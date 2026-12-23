@@ -13,6 +13,10 @@ Runtime and data lifecycle, checked one by one:
 - **Cleanup.** When any later step throws, the connection, process, subscription or "already seen" mark taken before it is released or undone.
 - **Caches.** Every input that changes the result is in the key, and everything that makes it stale clears it.
 - **Idempotency.** A handler, job or webhook that does harm when it runs twice.
+- **Versions.** A row that can be deleted and made again must not reuse an old version number, or a stale page passes the version check and overwrites the new row. When two copies of a state are merged, a removal in one is not undone by the other.
+- **Identity.** A list key or map key built from display text (a name, a label) that the data may repeat.
+- **SQL checks.** Evaluate each new `CHECK` on null and empty: a result of null passes, so `array_length(x, 1) > 0` accepts an empty array.
+- **Paths from URLs.** `new URL(…, import.meta.url).pathname` breaks on a space or a non-ASCII folder; `fileURLToPath` does not.
 - **Limits.** A list, queue, cache or retry that grows without bound.
 
 Only these categories; anything else belongs to another lens.

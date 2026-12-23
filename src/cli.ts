@@ -1395,7 +1395,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const gh = await ghFor(profile.ghAccount);
     const files = (await getAll<{ filename: string; patch?: string }>(gh, `repos/${repo}/pulls/${n}/files?per_page=100`)).filter((f) => !isNoise(f.filename) && (!only || only.has(f.filename)));
     const bullets = memoryBullets(org);
-    const hits = searchMemory(bullets, files.map((f) => f.filename), diffTerms(files));
+    const hits = searchMemory(bullets, files.map((f) => f.filename), diffTerms(files), 40, repo);
     print(hits.map((h) => ({ at: `${h.bullet.file}:${h.bullet.line}`, score: h.score, trust: h.bullet.trust, matchedBy: h.matchedBy, text: h.bullet.raw })));
     return 0;
   },
