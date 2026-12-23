@@ -1,4 +1,4 @@
-/** Files with no reviewable intent: lockfiles, snapshots, generated output. Shared by `sous due` and the gatherer (`sous noise`). */
+/** Files with no reviewable intent: lockfiles, snapshots, generated output. Shared by `sous due` and `sous noise`. */
 export const NOISE: RegExp[] = [
   /(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lockb?|uv\.lock|poetry\.lock|Cargo\.lock|go\.sum|Podfile\.lock|Gemfile\.lock|composer\.lock)$/,
   /\.snap$/,

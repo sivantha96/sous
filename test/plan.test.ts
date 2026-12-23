@@ -86,3 +86,19 @@ test("files past the cap are listed, and files carried from an earlier cap come 
   const carried = plan([f('src/payments/old.ts', 500), f('src/new.test.ts', 3), f('src/new.ts', 3)], { stacked: false, orgRules: false, carried: ['src/payments/old.ts'] });
   assert.deepEqual(carried.order, ['src/new.ts', 'src/new.test.ts', 'src/payments/old.ts']);
 });
+
+test('depth follows what changed: a small push, prose, a service named api, a workflows folder and deletions', () => {
+  const row = (filename: string, additions = 9, deletions = 0, status?: string) => ({ filename, additions, deletions, ...(status ? { status } : {}) });
+  const opts = { stacked: false, orgRules: true };
+  const inc = plan([row('services/api/src/instrument.ts')], { ...opts, incremental: true });
+  assert.ok(!inc.lenses.includes('breaker') && !inc.missedPass, 'a 9-line push gets the core lenses');
+  assert.ok(plan([row('services/api/src/instrument.ts', 90)], { ...opts, incremental: true }).lenses.includes('breaker'));
+  const full = plan([row('services/api/src/instrument.ts')], opts);
+  assert.ok(!full.lenses.includes('contracts') && full.drivers.includes('public contracts'), 'the folder name keeps its risk but adds no contracts lens');
+  assert.ok(plan([row('services/api/src/routes/orders.ts')], opts).lenses.includes('contracts'));
+  const doc = plan([row('docs/decisions/2026-10-27-database-migrations.md')], opts);
+  assert.ok(doc.lenses.includes('breaker') && !doc.lenses.includes('security'));
+  assert.ok(plan([row('db/migrations/0001.sql')], opts).lenses.includes('security'));
+  assert.ok(!plan([row('plugins/x/workflows/build.js', 1)], opts).drivers.includes('infrastructure or CI'));
+  assert.equal(plan([row('apps/old/big.ts', 0, 50_000, 'removed'), row('a.yaml', 4)], opts).tooLarge, false);
+});

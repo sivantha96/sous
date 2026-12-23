@@ -110,6 +110,14 @@ export function diffFiles(diff: string): { filename: string; patch?: string }[] 
   });
 }
 
+/** Added and deleted lines per file in a diff, a merge's `--remerge-diff` included. */
+export function diffSizes(diff: string): Map<string, { added: number; deleted: number }> {
+  return new Map(diffFiles(diff).map((f) => {
+    const rows = (f.patch ?? '').split('\n');
+    return [f.filename, { added: rows.filter((r) => r.startsWith('+')).length, deleted: rows.filter((r) => r.startsWith('-')).length }];
+  }));
+}
+
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**

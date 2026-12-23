@@ -213,3 +213,69 @@ test("checkout leaves its whole output on disk, and says why a rewritten branch 
   assert.equal(out.sinceDiffFile, undefined);
   assert.match(out.sinceDiffSkipped, new RegExp(`^${repo.first.slice(0, 12)} is not an ancestor of ${now.slice(0, 12)}`));
 });
+
+test("after a merge of main, the increment holds only the author's work, and a conflicting file falls back to its own diff", () => {
+  const c = cli();
+  const repo = prRepo(c);
+  // Main edits another part of a file the PR changes; the author merges it and adds one line.
+  repo.commit('main', 'main grows x.md', { 'x.md': 'one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nmain 1\nmain 2\nmain 3\n' });
+  repo.mergeMain('one\ntwo\nbranch\nfour\nfive\nsix\nseven\neight\nmain 1\nmain 2\nmain 3\n');
+  const own = repo.commit('pr', 'own line', { 'a.ts': 'a1\na2 changed\na3\na4\n' });
+  const out = repo.checkout(own, '--since', repo.first).json();
+  assert.equal(out.baseMergedInRange, true);
+  const inc = readFileSync(out.sinceDiffFile, 'utf8');
+  assert.match(inc, /\+a4/);
+  assert.ok(!inc.includes('main 1'), "main's lines are not the PR's");
+  assert.deepEqual(out.sinceNumstat.find((r: { file: string }) => r.file === 'a.ts'), { file: 'a.ts', added: 1, deleted: 0 });
+});
+
+test('prepare checks out, plans and writes one context file with what each lens needs', () => {
+  const c = cli();
+  const repo = prRepo(c);
+  repo.commit('main', 'rules', { 'AGENTS.md': '# Rules\n\n## Tests\n\nEvery fix has a test.\n' });
+  repo.mergeMain();
+  const head = repo.commit('pr', 'drop an export', { 'b.ts': 'b1\nb3\n', 'new.ts': 'export const added = 1;\nfunction helper() {}\n' });
+  mkdirSync(join(c.orgDir, 'rules'));
+  writeFileSync(join(c.orgDir, 'rules', 'seed.md'), '- [scope: a.ts] Name the failing input. (count: 2) (evidence: a long trail)\n');
+  writeFileSync(join(c.orgDir, 'questions.md'), '# Open questions\n\n## Is the rule right?\n\n- **Where:** o/r#9\n- **Evidence:** rules/seed.md:1\n- **Until then:** Sous posts nothing about it.\n');
+  const bot = { login: 'bot[bot]', type: 'Bot' };
+  const routes = {
+    ...repo.pull(head),
+    'repos/o/r/pulls/1': { state: 'open', merged_at: null, number: 1, title: 'Drop it', body: 'Why.', labels: [], user: { login: 'author' }, base: { ref: 'main' }, head: { sha: head, ref: 'pr', repo: { default_branch: 'main' } } },
+    'repos/o/r/pulls/1/files': [{ filename: 'a.ts', additions: 1, deletions: 1, patch: '@@ -1 +1 @@\n-a\n+b' }, { filename: 'b.ts', additions: 0, deletions: 1, patch: '@@ -1 +1 @@\n-a\n+b' }, { filename: 'new.ts', status: 'added', additions: 2, deletions: 0, patch: '@@ -0,0 +1 @@\n+b' }, { filename: 'x.md', additions: 1, deletions: 1, patch: '@@ -1 +1 @@\n-a\n+b' }],
+    'repos/o/r/pulls/1/comments': [{ id: 5, user: bot, path: 'a.ts', line: 2, body: '<img src="x"> **This drops the old value silently**\n\nBecause of reasons.' }],
+    'repos/o/r/pulls/1/reviews': [],
+    'repos/o/r/pulls/1/requested_reviewers': { users: [], teams: [] },
+    'repos/o/r/issues/1/comments': [{ id: 6, user: bot, body: 'Next included review available in 9 minutes.' }],
+    [`repos/o/r/commits/${head}/check-runs`]: { check_runs: [{ name: 'ci', status: 'completed', conclusion: 'success' }, { name: 'e2e', status: 'in_progress', conclusion: null }] },
+    'repos/o/r/pulls': [{ number: 1, user: null, head: { ref: 'pr', sha: head }, base: { ref: 'main' } }, { number: 2, user: null, head: { ref: 'next', sha: 'f'.repeat(40) }, base: { ref: 'pr' } }],
+    'repos/o/r': { private: true },
+    graphql: { data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } } },
+    user: { login: 'me' },
+  };
+  const r = c.run(['prepare', 'o', 'o/r', '1', head, 'main'], routes);
+  assert.equal(r.code, 0, r.err);
+  const out = r.json();
+  assert.deepEqual([out.filesRead, out.filesTotal, out.draftStem.endsWith(`r-1-${head.slice(0, 12)}`)], [4, 4, true]);
+  assert.ok(out.lenses.includes('correctness') && existsSync(out.prText) && existsSync(out.diffFile));
+  const text = readFileSync(out.contextFile, 'utf8');
+  const has = (...parts: string[]) => { for (const p of parts) assert.ok(text.includes(p), `missing: ${p}\n${text}`); };
+  has(`Checkout (read every file here): ${out.tree}`, 'b.ts (+0/-1)', 'new.ts (+2/-0; new, 3 lines); declares `added`, `helper`');
+  has('PRs stacked on this one: #2 (next,', '[5] bot[bot] on a.ts:2 (open): This drops the old value silently', '[6] bot[bot]: review limit notice; the run handles it');
+  has('- in_progress: e2e', '- success: ci', 'AGENTS.md (the whole repo), copy at', '  - 3: Tests');
+  has('rules/seed.md:1 (lead): [scope: a.ts] Name the failing input.', 'held: "Is the rule right?". Sous posts nothing about it.');
+  assert.ok(!text.includes('a long trail') && !text.includes('Because of reasons'), 'no evidence trail, and never the argument');
+});
+
+test('prepare passes on a merged PR and an empty increment, and never plans or gathers for them', () => {
+  const c = cli();
+  const repo = prRepo(c);
+  const closed = c.run(['prepare', 'o', 'o/r', '1', repo.first, 'main'], repo.pull(repo.first, 'closed'));
+  assert.deepEqual([closed.code, closed.json()], [3, { stop: 'closed', at: null }]);
+  repo.commit('main', 'main moves', { 'c.ts': 'c1 on main\n' });
+  const merged = repo.mergeMain();
+  const nothing = c.run(['prepare', 'o', 'o/r', '1', merged, 'main', '--since', repo.first], repo.pull(merged));
+  assert.equal(nothing.code, 0, nothing.err);
+  assert.ok(existsSync(nothing.json().nothingNew));
+  assert.ok(!nothing.calls.some((a) => a.some((x) => x.includes('/check-runs'))));
+});

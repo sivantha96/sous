@@ -165,7 +165,7 @@ test("a subagent's refused Bash call says what to use instead", () => {
 });
 
 test('gh and sous run as a call of their own, since a chained one runs in the sandbox without the token', () => {
-  for (const role of ['main', roleOf('gatherer')] as const) {
+  for (const role of ['main', roleOf('lens')] as const) {
     assert.ok(!checkCommand('gh api user | jq .login', role, '/tmp').ok, role);
     assert.ok(!checkCommand('./bin/sous due 2>&1 | head -3', role, '/tmp').ok, role);
     assert.ok(!checkCommand('cd /tmp && gh pr view 1', role, '/tmp').ok, role);
@@ -176,7 +176,7 @@ test('gh and sous run as a call of their own, since a chained one runs in the sa
 });
 
 test('only the main session can mark a PR as asked for by hand', () => {
-  for (const agent of ['gatherer', 'lens', 'verifier', 'writer', 'reply-judge', 'reflector', 'signal-collector']) assert.ok(!ok('./bin/sous ask acme acme/r 1', roleOf(agent)), agent);
+  for (const agent of ['lens', 'verifier', 'writer', 'reply-judge', 'reflector', 'signal-collector']) assert.ok(!ok('./bin/sous ask acme acme/r 1', roleOf(agent)), agent);
   assert.ok(checkCommand('./bin/sous ask acme acme/r 1', 'main', '/tmp').ok);
 });
 
@@ -202,7 +202,7 @@ test("the verifier, writer and review-judge can't read a PR's words through gh a
   assert.ok(!as('verifier', 'gh api repos/a/b/issues/272/comments'));
   assert.ok(!as('writer', 'gh api repos/a/b/pulls/272/reviews --paginate'));
   assert.ok(as('verifier', 'gh api repos/a/b/pulls/272/files'));
-  assert.ok(as('gatherer', 'gh api repos/a/b/pulls/272'));
+  assert.ok(as('lens', 'gh api repos/a/b/pulls/272'));
 });
 
 test('every agent may read sous help, and nothing more through it', () => {
@@ -225,7 +225,7 @@ test('readers may list threads, grep cached repos and list candidates; only the 
 });
 
 test('any reader may check a PR head, a subagent the guard does not know included; posting stays refused', () => {
-  for (const agent of ['gatherer', 'general-purpose', 'verifier']) {
+  for (const agent of ['lens', 'general-purpose', 'verifier']) {
     assert.ok(ok('./bin/sous headcheck o O/r 1 abcabcabcabc gather', roleOf(agent)), agent);
     assert.ok(ok('./bin/sous head o O/r 346', roleOf(agent)), agent);
     assert.ok(!ok('./bin/sous post /tmp/d.json', roleOf(agent)), agent);

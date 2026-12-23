@@ -40,9 +40,10 @@ Only the engine lives here. Everything Sous learns lives in `~/.sous` on your ma
 | `sous gate` | Waits for CodeRabbit on one PR, polling every 3 minutes |
 | `sous reask` | Asks CodeRabbit to review a commit it skipped at its rate limit: posts `@coderabbitai review` as you, once per commit, after the limit has lifted |
 | `sous checkout` | Read-only worktree of a PR head, without `.claude/`, `.mcp.json` and other AI-config paths (their changes are reviewed from the diff, their base copies read with `git show`). Also lists added lines that carry invisible or bidi characters (`hiddenCharacters`) |
-| `sous prtext` | The PR's title, body, reviews and comments with HTML comments and invisible characters removed, for the gatherer's `.pr-text.md`. The guard keeps the verifier and writer from reading that file |
+| `sous prtext` | The PR's title, body, reviews and comments with HTML comments and invisible characters removed, for the lenses' `.pr-text.md`. The guard keeps the verifier and writer from reading that file |
 | `sous owners` | Changed paths whose CODEOWNERS owners (from the base branch, last match wins) nobody asked to review |
 | `sous skills` | The installed Claude Code skills the org profile lists (`skills`: name and paths) that match the PR's paths, with each SKILL.md |
+| `sous prepare` | Everything a review needs before its first subagent, in one call: checkout, plan, linked code, the PR's words and the context file the lenses read (points already raised, CI, base-branch rules, matching decisions and memory, sibling PRs, who uses what changed). No model tokens |
 | `sous noise` | Prints which paths are lockfiles or generated output |
 | `sous plan` | Risk score, drivers, lenses (the `breaker` attacker past the core tier), the missed pass, file order, and whether the description says how the change was tested (no model call) |
 | `sous memory` | Memory bullets for a PR, by scope and by the names the diff touches, ranked; `sous memory hits <org>` shows when each bullet last drove a posted finding |
@@ -75,7 +76,6 @@ Only the engine lives here. Everything Sous learns lives in `~/.sous` on your ma
 
 | Subagent | Model | Job |
 |---|---|---|
-| `gatherer` | Haiku | Context bundle: diff, comments, CI, base-branch rules, local memory, cross-repo impact |
 | `lens` | Sonnet | One lens from `prompts/lenses/`, run in parallel |
 | `verifier` | Opus | Re-reads every candidate at the head; drops what it can't prove |
 | `writer` | Opus | Writes the review in your voice and runs `sous post` |
@@ -106,7 +106,7 @@ Only the engine lives here. Everything Sous learns lives in `~/.sous` on your ma
 
 | Role | Subagents | May run |
 |---|---|---|
-| reader | gatherer, lens, verifier, match-judge, signal-collector, and any unknown one | read-only commands (`src/vendor/shell-policy.ts`), read-only `git` and `gh`, read-only `sous` commands |
+| reader | lens, verifier, match-judge, signal-collector, and any unknown one | read-only commands (`src/vendor/shell-policy.ts`), read-only `git` and `gh`, read-only `sous` commands |
 | writer | writer | the same, plus `sous post` and `sous mark` |
 | reply-judge | reply-judge | the same, plus `sous reply`, `resolve` and `seen` |
 | reflector | reflector | the same, plus `git add`, `commit` and `revert` in memory folders |
@@ -145,7 +145,7 @@ A subagent that reads text a stranger wrote, holds private data and can send som
 
 | Subagent | Reads stranger-written text | Holds private data | Can send out | Checks on what it sends |
 |---|---|---|---|---|
-| gatherer, lens, verifier | PR code, title and body, comments | org memory | no | |
+| lens, verifier | PR code, title and body, comments | org memory | no | |
 | signal-collector | replies and reactions | state | no | |
 | match-judge | past review comments | eval cases | no | |
 | writer | only through findings | voice and examples | `sous post` | voice lint, evidence quotes, `outbound.ts`, a fixed recipient, a comment cap |

@@ -8,16 +8,6 @@ const has = (text: string, ...parts: string[]) => {
   for (const p of parts) assert.ok(text.includes(p), `missing: ${p}`);
 };
 
-test('the gatherer checks the head, lets sous write the PR text, and takes its file table and since diff from the checkout', () => {
-  const g = agent('gatherer');
-  has(g, 'headcheck <org> <repo> <n> <head> gather', 'right before your first Write', '--out <that path>', 'Never read it whole or retype it');
-  has(g, "from the checkout output's `files`", 'sinceDiffFile', 'Never rebuild since hunks by hand', 'resolutionDiffFile', 'noPatch', 'scope.carried', 'alreadyOnBase');
-  has(g, '~/.sous/orgs/<org>/profile.json', 'held: questions.md:<lines>', 'resolved, point stands', 'for the security lens; other lenses skip it', 'Read in full');
-  has(g, './bin/sous grep', 'An empty search proves nothing');
-  assert.ok(!g.includes('then `gh search code`'));
-  assert.ok(!g.includes('diff --numstat <merge-base> HEAD'));
-});
-
 test('lenses read their own file first, sweep the since diff, skip a held point, and keep a docs rule at minor', () => {
   const l = agent('lens');
   has(l, 'never skip it for budget', 'sweep the since diff it names first', "a `held` memory bullet's", 'is at most `minor`');
@@ -44,12 +34,12 @@ test('the judges and the collector: a habit nit is not padding, and a dismissal 
 });
 
 test('every agent with the shared tools paragraph is told to quote paths with parentheses', () => {
-  for (const name of ['gatherer', 'lens', 'verifier', 'writer', 'reply-judge', 'signal-collector']) has(agent(name), "'apps/web/app/(app)/page.tsx'");
+  for (const name of ['lens', 'verifier', 'writer', 'reply-judge', 'signal-collector']) has(agent(name), "'apps/web/app/(app)/page.tsx'");
 });
 
 test('review and run: head checks carry the session, an empty increment ends early, and a rate-limited PR is re-asked', () => {
   const review = read('.claude/commands/review.md');
-  has(review, '--session ${CLAUDE_SESSION_ID}', 'never `run_in_background`', 'baseOnly: true', '`nothingNew`', 'On exit 4 the PR moved before any stage ran', 'A push never stops a review', '`tooLarge`', '--diff <the checkout', "checkout's whole output", 'If the gatherer replies `stopped`', 'never `cd` or glob');
+  has(review, '--session ${CLAUDE_SESSION_ID}', 'never `run_in_background`', 'baseOnly: true', '`nothingNew`', 'On exit 4 the PR moved before any stage ran', 'A push never stops a review', '`tooLarge`', '--diff <the checkout', './bin/sous prepare <org> <repo> <n> <head> <base>', 'the `contextFile`, `tree`, `diffFile` and `sinceDiffFile`', 'never `cd` or glob');
   const run = read('.claude/commands/run.md');
   has(run, './bin/sous reask <org> <repo> <n>', '${CLAUDE_SESSION_ID} <head>', 'Review every PR in `take` at the same time', 'never hand a PR to a `general-purpose`', 'never poll for their files');
   assert.ok(run.indexOf('./bin/sous unlock <org>') < run.indexOf('/learn-round <org> <run start time>'), 'the run lock is free before the learning round');
