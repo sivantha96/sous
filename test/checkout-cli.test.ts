@@ -52,6 +52,12 @@ function prRepo(c: ReturnType<typeof cli>) {
       git('merge', '-q', '--no-edit', 'main');
       return commit('pr', 'merge main', resolved === undefined ? {} : { 'x.md': resolved });
     },
+    /** Rewrites the PR branch as one commit on today's main, as a rebase and force push does. */
+    rewrite(files: Record<string, string>): string {
+      git('checkout', '-q', '-B', 'pr', 'main');
+      return commit('pr', 'rewritten', files);
+    },
+    pull,
     checkout: (head: string, ...more: string[]) => c.run(['checkout', 'o', 'o/r', '1', head, 'main', ...more], pull(head)),
     headcheck: (head: string, now: string, state = 'open') => c.run(['headcheck', 'o', 'o/r', '1', head, 'lens'], pull(now, state)),
   };
@@ -135,13 +141,64 @@ test('headcheck carries on when only a merge of the base moved the head and the 
   assert.equal(baseOnly.code, 0, baseOnly.err);
   assert.deepEqual(baseOnly.json(), { moved: true, baseOnly: true, now: clean });
   assert.deepEqual([c.events().at(-1).type, c.events().at(-1).baseOnly], ['moved', true]);
-  // Main edits a line above the PR's hunk in a.ts: the hunk's line numbers shift, so the stages no longer stand.
+  // Main edits a line above the PR's hunk in a.ts: the hunk's line numbers shift, so a.ts waits for the next review.
   repo.commit('main', 'main shifts a.ts', { 'a.ts': 'added on main\na1\na2\na3\n' });
   const shifted = repo.mergeMain();
-  assert.equal(repo.headcheck(clean, shifted).code, 4);
+  const shift = repo.headcheck(clean, shifted);
+  assert.deepEqual([shift.code, shift.json()], [0, { moved: true, rewritten: false, touched: ['a.ts'], now: shifted }]);
   const own = repo.commit('pr', 'own work', { 'b.ts': 'b1 changed\nb2\nb3\n' });
   const moved = repo.headcheck(shifted, own);
-  assert.equal(moved.code, 4);
-  assert.deepEqual(moved.json(), { moved: true, now: own });
+  assert.deepEqual([moved.code, moved.json()], [0, { moved: true, rewritten: false, touched: ['b.ts'], now: own }]);
+  const closed = repo.headcheck(own, own, 'closed');
+  assert.deepEqual([closed.code, closed.json()], [4, { stop: 'closed' }], 'only a merged or closed PR stops a review');
   assert.ok(existsSync(join(c.home, 'cache', 'o', 'r', '.git')));
+});
+
+/** A draft with one finding on a.ts and one on x.md, both true at the reviewed head, and the routes a post needs. */
+function moving(c: ReturnType<typeof cli>, repo: ReturnType<typeof prRepo>, now: string) {
+  writeFileSync(join(c.home, 'config.json'), JSON.stringify({ orgs: ['o'], maxCommentsPerReview: 10, attribution: 'From the AI reviewer' }));
+  writeFileSync(join(c.orgDir, 'state.json'), JSON.stringify({ prs: { 'o/r#1': { head: 'c'.repeat(40) } } }));
+  const finding = (id: string, path: string, line: number, quote: string, body: string) => ({ id, severity: 'minor', path, line, quote, body, evidence: [{ path, line, quote }], counterEvidence: [{ path: 'c.ts', line: 1, quote: 'c1' }] });
+  const draft = join(c.home, 'draft.json');
+  writeFileSync(draft, JSON.stringify({ org: 'o', repo: 'o/r', number: 1, head: repo.first, findings: [finding('a-1', 'a.ts', 2, 'a2 changed', 'this drops the old value'), finding('x-1', 'x.md', 3, 'branch', 'this line names no owner')] }));
+  const r = c.run(['post', draft], {
+    user: { login: 'me' },
+    ...repo.pull(now),
+    'repos/o/r/pulls/1': { state: 'open', base: { ref: 'main' }, head: { sha: now }, user: { login: 'author' } },
+    'repos/o/r/pulls/1/reviews': [],
+    'repos/o/r/pulls/1/comments': [],
+    'repos/o/r/pulls/1/files': [{ filename: 'a.ts', patch: '@@ -1,3 +1,3 @@\n a1\n-a2\n+a2 changed\n a3' }, { filename: 'x.md', patch: '@@ -1,5 +1,5 @@\n one\n two\n-three\n+branch\n four\n five' }],
+    'repos/o/r/pulls/1/requested_reviewers': { users: [], teams: [] },
+    'POST repos/o/r/pulls/1/reviews': { id: 9 },
+    'repos/o/r/pulls/1/reviews/9/comments': [{ id: 90 }],
+  });
+  assert.equal(r.code, 0, r.err);
+  const sent = JSON.parse(readFileSync(join(c.home, 'gh.log.sent'), 'utf8').trim().split('\n').at(-1)!);
+  return { r, sent, state: JSON.parse(readFileSync(join(c.orgDir, 'state.json'), 'utf8')).prs['o/r#1'] };
+}
+
+test('post after a push: comments go on the head that was read, files the push changed wait, and the next review starts from that head', () => {
+  const c = cli();
+  const repo = prRepo(c);
+  assert.equal(repo.checkout(repo.first).code, 0);
+  const now = repo.commit('pr', 'fixes a.ts', { 'a.ts': 'a1\na2 fixed\na3\n' });
+  const { r, sent, state } = moving(c, repo, now);
+  assert.equal(sent.commit_id, repo.first);
+  assert.deepEqual(sent.comments.map((x: { path: string; line: number }) => [x.path, x.line]), [['x.md', 3]]);
+  assert.match(sent.body, new RegExp(`This review read ${repo.first.slice(0, 12)}\\. Commits pushed after it are reviewed next\\.`));
+  assert.equal(r.json().leftForNext, 1);
+  assert.deepEqual([state.head, state.patchId], [repo.first, undefined]);
+  assert.deepEqual(c.events().filter((e) => e.type === 'moved').map((e) => e.leftForNext), [['a-1']]);
+});
+
+test('post after a force push: comments go on the new head, where GitHub takes them', () => {
+  const c = cli();
+  const repo = prRepo(c);
+  assert.equal(repo.checkout(repo.first).code, 0);
+  repo.commit('main', 'main moves', { 'c.ts': 'c1 on main\n' });
+  const now = repo.rewrite({ 'a.ts': 'a1\na2 changed\na3\n', 'x.md': 'one\ntwo\nbranch\nfour\nfive\n' });
+  const { sent, state } = moving(c, repo, now);
+  assert.equal(sent.commit_id, now);
+  assert.equal(sent.comments.length, 2, 'the rebase changed neither file');
+  assert.equal(state.head, repo.first);
 });

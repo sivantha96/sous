@@ -1,5 +1,5 @@
 import type { Profile } from './config.ts';
-import { get, type Gh } from './gh.ts';
+import { get, getAll, type Gh } from './gh.ts';
 
 /** What GitHub shows about CodeRabbit on one head commit. */
 export interface CodeRabbitSignal {
@@ -21,6 +21,8 @@ export const MAX_WAIT_IN_RUN_SECONDS = 15 * 60;
 export const START_GRACE_SECONDS = 30 * 60;
 /** A head pushed this recently is likely to move again: wait for it to settle, with or without CodeRabbit. */
 export const QUIET_SECONDS = 15 * 60;
+/** A bot's comment on this head that the author has not answered yet: the fix is probably on its way. */
+export const ANSWER_SECONDS = 30 * 60;
 
 export function gate(input: {
   enabled: boolean;
@@ -28,6 +30,8 @@ export function gate(input: {
   pushedAt: Date;
   runStartedAt: Date;
   now: Date;
+  /** When a bot last commented on this head with no answer from the author. */
+  unansweredAt?: Date | null;
 }): GateResult {
   const { check, rateLimited } = input.signal;
   const waitedInRun = (input.now.getTime() - input.runStartedAt.getTime()) / 1000;
@@ -38,6 +42,7 @@ export function gate(input: {
   const sincePush = (input.now.getTime() - input.pushedAt.getTime()) / 1000;
   // A review of a head the author is still pushing to is thrown away at the next head check.
   if (sincePush < QUIET_SECONDS) return wait('the author pushed under 15 minutes ago');
+  if (input.unansweredAt && (input.now.getTime() - input.unansweredAt.getTime()) / 1000 < ANSWER_SECONDS) return wait('a bot commented on this head and the author has not answered yet');
   if (!input.enabled) return { action: 'review' };
 
   if (check && check.status !== 'completed') return wait('CodeRabbit is still reviewing');
@@ -71,6 +76,21 @@ export async function readCodeRabbit(gh: Gh, profile: Profile, repo: string, n: 
   return { check: latest ? { status: latest.status, conclusion: latest.conclusion } : null, rateLimited };
 }
 
+export interface InlineComment {
+  id: number;
+  in_reply_to_id?: number;
+  original_commit_id?: string;
+  created_at?: string;
+  user: { login: string; type?: string } | null;
+}
+
+/** The newest inline comment a bot started on this head that the PR's author has not replied to, or null. */
+export function unansweredBotComment(comments: InlineComment[], head: string, author: string): Date | null {
+  const answered = new Set(comments.filter((c) => c.in_reply_to_id && c.user?.login === author).map((c) => c.in_reply_to_id));
+  const open = comments.filter((c) => !c.in_reply_to_id && c.user?.type === 'Bot' && c.original_commit_id === head && c.created_at && !answered.has(c.id)).map((c) => c.created_at!);
+  return open.length ? new Date(open.sort().at(-1)!) : null;
+}
+
 /**
  * Polls CodeRabbit until the PR can be reviewed, following the PR's head: after a push during the wait,
  * the gate and the review are for the new head, never the one the run started with.
@@ -80,13 +100,15 @@ export async function pollGate(gh: Gh, profile: Profile, repo: string, n: number
   let pushedAt = await pushedAtOf(head);
   const started = Date.now();
   for (;;) {
-    const now = (await get<{ head: { sha: string } }>(gh, `repos/${repo}/pulls/${n}`)).head.sha;
+    const pull = await get<{ head: { sha: string }; user?: { login: string } | null }>(gh, `repos/${repo}/pulls/${n}`);
+    const now = pull.head.sha;
     if (now !== head) {
       head = now;
       pushedAt = await pushedAtOf(head);
     }
     const signal = await readCodeRabbit(gh, profile, repo, n, head, pushedAt);
-    const result = gate({ enabled: profile.coderabbit !== null, signal, pushedAt, runStartedAt, now: new Date() });
+    const unansweredAt = unansweredBotComment(await getAll<InlineComment>(gh, `repos/${repo}/pulls/${n}/comments?per_page=100`), head, pull.user?.login ?? '');
+    const result = gate({ enabled: profile.coderabbit !== null, signal, pushedAt, runStartedAt, now: new Date(), unansweredAt });
     if (result.action !== 'wait' || Date.now() - started + POLL_SECONDS * 1000 > opts.budgetMs) return { ...result, head };
     await opts.sleep(result.recheckSeconds);
   }

@@ -10,15 +10,15 @@ import { CODEOWNERS_PATHS, parseCodeowners, unownedChanges } from './owners.ts';
 import { dropBotBoilerplate } from './boilerplate.ts';
 import { limitNotice, reaskDue, REASK_BODY } from './reask.ts';
 import { findSkill } from './skills.ts';
-import { changedPatches, conventionsFor, fetchArgs, fetchLocked, filesIn, generatedGlobs, parseNumstat, prefetchBase, sameHead } from './checkout.ts';
+import { changedPatches, conventionsFor, diffFiles, fetchArgs, fetchLocked, filesIn, generatedGlobs, headMove, parseNumstat, prefetchBase, sameHead, type HeadMove } from './checkout.ts';
 import { helpFor } from './help.ts';
 import { findDue, patchId, takeOrder } from './due.ts';
 import { pollGate } from './gate.ts';
 import { get, getAll, ghFor, send, whoami } from './gh.ts';
 import { appendLine, focusPath, meDir, orgDir, readJson, sousHome, writeJson } from './home.ts';
 import { buildDenylist, findLeaks } from './leak.ts';
-import { applyCorrections, decidedTwice, diffFileLines, isDuplicate, missingDecisions, unshownCites, verifyEvidence, type Correction } from './evidence.ts';
-import { assertHead, buildReview, dismissOwn, hasMarker, LintError, marker, openQuestions, postReview, signed, type Draft } from './post.ts';
+import { applyCorrections, completePath, decidedTwice, diffFileLines, isDuplicate, locate, missingDecisions, unshownCites, verifyEvidence, type Correction } from './evidence.ts';
+import { buildReview, dismissOwn, hasMarker, LintError, marker, openQuestions, postReview, signed, type Draft } from './post.ts';
 import { commitAt, gateFails, lensRecall, meanTotals, parseAiReview, scoreCase, totals, type Case, type Gold, type Totals } from './replay.ts';
 import { assertOwnThread, reviewThreads, sousHasLastWord, threadIdFor, type PrComment } from './threads.ts';
 import { lintText } from './voice-lint.ts';
@@ -50,6 +50,17 @@ function guardOutbound(org: string, profile: Profile, key: string, texts: string
   if (problems.length === 0) return;
   logEvent(org, 'outbound-refused', { pr: key, problems });
   throw new LintError(problems);
+}
+/** Downloads a PR's new head and its base into the clone and says what the push changed since the reviewed head. */
+async function moveOf(profile: Profile, repo: string, base: string, reviewed: string, now: string): Promise<HeadMove & { sameDiff: boolean }> {
+  const clone = join(sousHome(), 'cache', repo);
+  const { stdout: token } = await run('gh', ['auth', 'token', '--user', profile.ghAccount]);
+  const env = { ...process.env, GH_TOKEN: token.trim() };
+  await fetchLocked(() => run('git', ['fetch', '-q', 'origin', now, `+refs/heads/${base}:refs/remotes/origin/${base}`], { cwd: clone, env }), clone);
+  const git = async (...a: string[]) => (await run('git', ['-c', 'core.quotePath=false', ...a], { cwd: clone, env, maxBuffer: 256 * 1024 * 1024 })).stdout;
+  const diffOf = async (sha: string) => (await git('diff', '--no-ext-diff', `origin/${base}...${sha}`)).split('\n').filter((l) => !l.startsWith('index ')).join('\n');
+  const [move, before, after] = await Promise.all([headMove(git, base, reviewed, now), diffOf(reviewed), diffOf(now)]);
+  return { ...move, sameDiff: before === after };
 }
 const print = (v: unknown): void => console.log(JSON.stringify(v, null, 2));
 const sleep = (s: number) => new Promise((r) => setTimeout(r, s * 1000));
@@ -279,10 +290,20 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
   },
 
   async unlock(args) {
-    const [org, session] = args;
-    if (!org || !session) throw new Error('usage: sous unlock <org> <session>');
-    print({ org, released: releaseLock(org, session) });
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { learn: { type: 'boolean' } } });
+    const [org, session] = positionals;
+    if (!org || !session) throw new Error('usage: sous unlock <org> <session> [--learn]');
+    print({ org, released: releaseLock(org, session, values.learn ? 'learn' : 'run') });
     return 0;
+  },
+
+  /** Claims an org's learning round, which runs after its run lock is free; exits 3 when another session is still learning. */
+  async 'learn-lock'(args) {
+    const [org, session] = args;
+    if (!org || !session) throw new Error('usage: sous learn-lock <org> <session>');
+    const lock = takeLock(org, session, new Date(), 'learn');
+    print({ org, ...lock });
+    return lock.ok ? 0 : 3;
   },
 
   /** Polls CodeRabbit for one PR until it can be reviewed. One call stays under 7 minutes. */
@@ -564,10 +585,13 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const key = keyIn(state, prKey(draft.repo, draft.number));
     const prev = state.prs[key] ?? emptyPr(draft.head);
 
-    // A post whose response was lost already exists on this head: adopt it instead of posting twice.
-    for (const r of await getAll<{ id: number; user: { login: string } | null; commit_id: string; state?: string }>(gh, `repos/${draft.repo}/pulls/${draft.number}/reviews?per_page=100`)) {
-      if (r.user?.login === me && r.state === 'PENDING' && !pending) throw new Error(`your pending review ${r.id} on ${key} blocks posting (GitHub allows one per person); submit or delete it, then run sous post again`);
-      if (r.user?.login !== me || r.commit_id !== draft.head || prev.reviewIds.includes(r.id)) continue;
+    const reviews = await getAll<{ id: number; user: { login: string } | null; commit_id: string; state?: string }>(gh, `repos/${draft.repo}/pulls/${draft.number}/reviews?per_page=100`);
+    const blocking = reviews.find((r) => r.user?.login === me && r.state === 'PENDING');
+    if (blocking && !pending) throw new Error(`your pending review ${blocking.id} on ${key} blocks posting (GitHub allows one per person); submit or delete it, then run sous post again`);
+    const pull = await get<{ base: { ref: string }; head: { sha: string }; state: string; user: { login: string } }>(gh, `repos/${draft.repo}/pulls/${draft.number}`);
+    // A post whose response was lost already exists, on this head or on the one a push since then gave the PR: adopt it instead of posting twice.
+    for (const r of reviews) {
+      if (r.user?.login !== me || (r.commit_id !== draft.head && r.commit_id !== pull.head.sha) || prev.reviewIds.includes(r.id)) continue;
       // A lost post makes top-level comments only; a Sous reply carries the same marker but is never one.
       const comments = (await get<{ id: number; body: string; in_reply_to_id?: number }[]>(gh, `repos/${draft.repo}/pulls/${draft.number}/reviews/${r.id}/comments?per_page=100`)).filter((c) => !c.in_reply_to_id && !prev.replyIds.includes(c.id));
       if (!comments.some((c) => c.body.includes(marker(draft.head)))) continue;
@@ -578,14 +602,11 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       return 0;
     }
 
-    const files = await getAll<{ filename: string; patch?: string }>(gh, `repos/${draft.repo}/pulls/${draft.number}/files?per_page=100`);
-    const pull = await get<{ base: { ref: string }; head: { sha: string }; state: string; user: { login: string } }>(gh, `repos/${draft.repo}/pulls/${draft.number}`);
+    const live = await getAll<{ filename: string; patch?: string }>(gh, `repos/${draft.repo}/pulls/${draft.number}/files?per_page=100`);
     const ownPr = pull.user.login === me;
     // The recipient is fixed by code, never by the draft: a watched org, an open PR, and one Sous already reviewed, Sivantha asked for by hand, or that asks for Sivantha's review by name or through a team.
     if (!watchedOrg(config.orgs, draft.org) || !draft.repo.toLowerCase().startsWith(`${draft.org.toLowerCase()}/`)) throw new Error(`${draft.repo} is not in a watched org; not posting`);
     if (pull.state !== 'open') throw new Error(`${key} is ${pull.state}; not posting`);
-    if (pull.head.sha !== draft.head) logEvent(draft.org, 'moved', { pr: key, head: draft.head, now: pull.head.sha, stage: 'post' });
-    assertHead(key, pull.head.sha, draft.head, 'posting');
     const asked = async () => {
       const teams = await getAll<{ slug: string; organization: { login: string } }>(gh, 'user/teams?per_page=100');
       if (askedYou(await get<{ users: { login: string }[]; teams: { slug: string }[] }>(gh, `repos/${draft.repo}/pulls/${draft.number}/requested_reviewers`), me, draft.org, teams)) return true;
@@ -602,10 +623,17 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
         return null;
       }
     };
-    const base = git('merge-base', `origin/${pull.base.ref}`, draft.head)?.trim();
-    const tree = (git('ls-tree', '-r', '--name-only', draft.head) ?? '').split('\n').filter(Boolean);
+    // A push during the review never throws it away. The comments go on the head that was read, or on the PR's new
+    // head when a force push dropped that one, and points about files the push changed wait for the next review.
+    const move = pull.head.sha === draft.head ? null : await moveOf(profile, draft.repo, pull.base.ref, draft.head, pull.head.sha);
+    const at = move?.rewritten ? pull.head.sha : draft.head;
+    const reviewedBase = git('merge-base', `origin/${pull.base.ref}`, draft.head)?.trim();
+    const base = at === draft.head ? reviewedBase : git('merge-base', `origin/${pull.base.ref}`, at)?.trim();
+    // GitHub's file list is the new head's; comments on the reviewed head anchor to that head's own diff.
+    const files = move && !move.rewritten ? diffFiles(git('-c', 'core.quotePath=false', 'diff', '--no-ext-diff', `origin/${pull.base.ref}...${at}`) ?? '') : live;
+    const tree = (git('-c', 'core.quotePath=false', 'ls-tree', '-r', '--name-only', at) ?? '').split('\n').filter(Boolean);
     const read = (side: 'RIGHT' | 'LEFT', path: string): string[] | null => {
-      const sha = side === 'LEFT' ? base : draft.head;
+      const sha = side === 'LEFT' ? base : at;
       let text = sha ? git('show', `${sha}:${path}`) : null;
       // Rule files are listed and read at the base tip (checkout's baseConventions); one added after the branch was cut is only there.
       if (text === null && side === 'LEFT') text = git('show', `origin/${pull.base.ref}:${path}`);
@@ -620,24 +648,33 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       writeJson(file, { ...draft, findings, repaired: true });
     }
     const checked = verifyEvidence(findings, { files, tree, read });
-    const failing = new Set(checked.problems.map((p) => p.index));
+    const touched = new Set(move?.touched ?? []);
+    const nowHas = (q: { path: string; line: number; quote: string }) => {
+      const text = git('show', `${pull.head.sha}:${q.path}`)?.split('\n');
+      return !!text && locate(text, q.line, q.quote) !== null;
+    };
+    // On a file the push changed, or resting on a line it changed elsewhere: the push may have fixed it.
+    const later = new Set(checked.findings.flatMap((f, i) => (touched.has(completePath(f.path, tree) ?? f.path) || (f.evidence ?? []).some((q) => q.side !== 'LEFT' && touched.has(q.path) && !nowHas(q)) ? [i] : [])));
+    if (move) logEvent(draft.org, 'moved', { pr: key, head: draft.head, now: pull.head.sha, stage: 'post', ...(move.rewritten ? { rewritten: true } : {}), leftForNext: [...later].map((i) => findings[i]!.id ?? `#${i}`) });
+    const problemsNow = checked.problems.filter((p) => !later.has(p.index));
+    const failing = new Set(problemsNow.map((p) => p.index));
     if (failing.size && !repairing) {
-      const problems = checked.problems.map((p) => `#${p.index} ${p.problem}`);
+      const problems = problemsNow.map((p) => `#${p.index} ${p.problem}`);
       logEvent(draft.org, 'lint-refused', { pr: key, problems });
       throw new LintError([...problems, 'fix with one `sous post <draft> --repair <corrections.json>`: [{index, target: anchor|evidence|counterEvidence, item?, field: line|side|path|quote, value}]']);
     }
     // Points Sous already made on this PR are not made again.
     const existing = (await getAll<{ path: string; line: number | null; body: string }>(gh, `repos/${draft.repo}/pulls/${draft.number}/comments?per_page=100`)).filter((c) => hasMarker(c.body));
-    const keep = checked.findings.filter((f, i) => !failing.has(i) && !existing.some((e) => isDuplicate(f, e)));
-    const dropped = checked.findings.length - keep.length;
+    const keep = checked.findings.filter((f, i) => !failing.has(i) && !later.has(i) && !existing.some((e) => isDuplicate(f, e)));
+    const dropped = checked.findings.length - later.size - keep.length;
     if (dropped) logEvent(draft.org, 'dropped', { pr: key, failing: [...failing], duplicates: dropped - failing.size });
     const hasBody = !!draft.bodyPoints?.some((p) => p.trim());
     if (keep.length === 0 && failing.size === 0 && !hasBody) {
-      // Every point is one Sous already made on this PR: the head is reviewed, nothing new to say.
-      state.prs[key] = { ...prev, head: draft.head, reviewedAt: new Date().toISOString(), ...(base ? { mergeBase: base } : {}), patchId: pull.head.sha === draft.head ? patchId(files) : undefined };
+      // Every point is one Sous already made on this PR, or waits for the next review: the head is reviewed, nothing new to say.
+      state.prs[key] = { ...prev, head: draft.head, reviewedAt: new Date().toISOString(), ...(reviewedBase ? { mergeBase: reviewedBase } : {}), patchId: move ? undefined : patchId(live) };
       saveState(draft.org, state);
       logEvent(draft.org, 'reviewed', { pr: key, head: draft.head, event: 'NONE', findings: [], allDuplicates: dropped });
-      print({ pr: key, event: 'NONE', dropped });
+      print({ pr: key, event: 'NONE', dropped, ...(move ? { leftForNext: later.size } : {}) });
       return 0;
     }
     if (keep.length === 0 && !hasBody) throw new Error('nothing left to post after checks; record the head with sous mark --verified');
@@ -647,7 +684,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     try {
       const questionsFile = join(orgDir(draft.org), 'questions.md');
       const questions = existsSync(questionsFile) ? openQuestions(readFileSync(questionsFile, 'utf8')) : [];
-      payload = buildReview({ ...draft, findings: keep }, { pending, attribution: config.attribution, files, suggestions: profile.postSuggestions, ownPr, questions });
+      payload = buildReview({ ...draft, findings: keep, moved: !!move }, { pending, attribution: config.attribution, files, suggestions: profile.postSuggestions, ownPr, questions, commit: at });
     } catch (e) {
       if (e instanceof LintError) logEvent(draft.org, 'lint-refused', { pr: key, problems: e.problems });
       throw e;
@@ -668,27 +705,29 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     if (wasRequested && !(await requested()).includes(me)) {
       await send(gh, 'POST', `repos/${draft.repo}/pulls/${draft.number}/requested_reviewers`, { reviewers: [me] }).catch((e: Error) => logEvent(draft.org, 'request-not-restored', { pr: key, error: e.message.slice(0, 200) }));
     }
-    state.prs[key] = { ...prev, head: draft.head, reviewedAt: new Date().toISOString(), reviewIds: [...prev.reviewIds, reviewId], commentIds: [...prev.commentIds, ...commentIds], ...(base ? { mergeBase: base } : {}), patchId: pull.head.sha === draft.head ? patchId(files) : undefined };
+    state.prs[key] = { ...prev, head: draft.head, reviewedAt: new Date().toISOString(), reviewIds: [...prev.reviewIds, reviewId], commentIds: [...prev.commentIds, ...commentIds], ...(reviewedBase ? { mergeBase: reviewedBase } : {}), patchId: move ? undefined : patchId(live) };
     saveState(draft.org, state);
     logEvent(draft.org, 'reviewed', { pr: key, head: draft.head, event: payload.event ?? 'PENDING', reviewId, findings: keep.map((f) => ({ severity: f.severity, path: f.path, line: f.line, id: f.id, memory: f.memory ?? [] })) });
-    print({ pr: key, reviewId, event: payload.event ?? 'PENDING', comments: commentIds.length, dropped });
+    print({ pr: key, reviewId, event: payload.event ?? 'PENDING', comments: commentIds.length, dropped, ...(move ? { leftForNext: later.size } : {}) });
     return 0;
   },
 
-  /** Whether the PR still sits at the head this review read. Exit 4 and a `moved` event when it doesn't, so a run stops before spending the next stage. */
+  /**
+   * Whether the PR still sits at the head this review read. A push never stops a review: this says what it
+   * changed (`touched`), and `sous post` leaves only those files to the next run. Exit 4 only when the PR
+   * merged or closed.
+   */
   async headcheck(args) {
-    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { stack: { type: 'string' } } });
-    const [org, rawRepo, n, head, stage = 'review'] = positionals;
+    const [org, rawRepo, n, head, stage = 'review'] = args;
     const repo = rawRepo && org ? repoArg(org, rawRepo) : rawRepo;
     // 12 characters is the head in every draft file name; a longer one typed from memory only adds a way to be wrong.
-    if (!org || !repo || !n || !head || head.length < 12) throw new Error('usage: sous headcheck <org> <owner/repo> <number> <head, 12 characters or more> [stage] [--stack <key>]');
+    if (!org || !repo || !n || !head || head.length < 12) throw new Error('usage: sous headcheck <org> <owner/repo> <number> <head, 12 characters or more> [stage]');
     const profile = loadProfile(org);
     const pull = await get<{ head: { sha: string }; base: { ref: string }; state: string }>(await ghFor(profile.ghAccount), `repos/${repo}/pulls/${n}`);
     const key = keyIn(loadState(org), prKey(repo, Number(n)));
-    const stack = values.stack ? { stack: values.stack } : {};
     if (pull.state !== 'open') {
-      logEvent(org, 'moved', { pr: key, head, state: pull.state, stage, ...stack });
-      print({ moved: true, state: pull.state });
+      logEvent(org, 'moved', { pr: key, head, state: pull.state, stage });
+      print({ stop: pull.state });
       return 4;
     }
     if (sameHead(pull.head.sha, head)) {
@@ -696,25 +735,13 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       return 0;
     }
     const now = pull.head.sha;
-    // A merge of the base alone moves the head but not the PR's diff: when the diff is the same line for line
-    // (hunk headers included, so every line number holds), the finished stages still stand.
-    const clone = join(sousHome(), 'cache', repo);
-    let baseOnly = false;
-    if (existsSync(clone)) {
-      try {
-        const { stdout: token } = await run('gh', ['auth', 'token', '--user', profile.ghAccount]);
-        const env = { ...process.env, GH_TOKEN: token.trim() };
-        const base = pull.base.ref;
-        await fetchLocked(() => run('git', ['fetch', '-q', 'origin', now, `+refs/heads/${base}:refs/remotes/origin/${base}`], { cwd: clone, env }), clone);
-        const diffOf = async (sha: string) => (await run('git', ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', `origin/${base}...${sha}`], { cwd: clone, env, maxBuffer: 256 * 1024 * 1024 })).stdout.split('\n').filter((l) => !l.startsWith('index ')).join('\n');
-        baseOnly = (await diffOf(head)) === (await diffOf(now));
-      } catch {
-        // The clone can't tell: treat it as a real move.
-      }
-    }
-    logEvent(org, 'moved', { pr: key, head, now, stage, ...(baseOnly ? { baseOnly: true } : {}), ...stack });
-    print({ moved: true, ...(baseOnly ? { baseOnly: true } : {}), now });
-    return baseOnly ? 0 : 4;
+    // A merge of the base alone moves the head but not the PR's diff: the same line for line (hunk headers
+    // included, so every line number holds). A clone that can't tell says only that the PR moved; `sous post` checks again.
+    const move = await moveOf(profile, repo, pull.base.ref, head, now).catch(() => null);
+    const what = move?.sameDiff ? { baseOnly: true } : move ? { rewritten: move.rewritten, touched: move.touched } : {};
+    logEvent(org, 'moved', { pr: key, head, now, stage, ...what });
+    print({ moved: true, ...what, now });
+    return 0;
   },
 
   /** Records a head as reviewed with nothing to post. Requires the verifier's result, so a crash is never a clean review. */
@@ -730,18 +757,19 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const key = keyIn(state, prKey(repo, Number(n)));
     const gh = await ghFor(loadProfile(org).ghAccount);
     const pull = await get<{ head: { sha: string }; base: { ref: string } }>(gh, `repos/${repo}/pulls/${n}`);
-    if (pull.head.sha !== head) logEvent(org, 'moved', { pr: key, head, now: pull.head.sha, stage: 'mark' });
-    assertHead(key, pull.head.sha, head, 'marking');
+    // A push during the review: the head that was read is still reviewed, and the next run reads what came after it.
+    const moved = pull.head.sha !== head;
+    if (moved) logEvent(org, 'moved', { pr: key, head, now: pull.head.sha, stage: 'mark' });
     // A clean review is as much a review as a posted one: record the patch and merge base as post does,
     // so a later push that leaves the PR's own patch alone is skipped and one that changes it is incremental.
-    const files = await getAll<{ filename: string; patch?: string }>(gh, `repos/${repo}/pulls/${n}/files?per_page=100`);
+    const files = moved ? null : await getAll<{ filename: string; patch?: string }>(gh, `repos/${repo}/pulls/${n}/files?per_page=100`);
     const base = await get<{ merge_base_commit: { sha: string } }>(gh, `repos/${repo}/compare/${encodeURIComponent(pull.base.ref)}...${head}`)
       .then((c) => c.merge_base_commit.sha)
       .catch(() => undefined);
-    state.prs[key] = { ...(state.prs[key] ?? emptyPr(head)), head, reviewedAt: new Date().toISOString(), ...(base ? { mergeBase: base } : {}), patchId: patchId(files) };
+    state.prs[key] = { ...(state.prs[key] ?? emptyPr(head)), head, reviewedAt: new Date().toISOString(), ...(base ? { mergeBase: base } : {}), patchId: files ? patchId(files) : undefined };
     saveState(org, state);
     logEvent(org, 'reviewed', { pr: key, head, event: 'NONE', findings: [], droppedByVerifier: v.dropped.length });
-    print({ pr: key, head, event: 'NONE' });
+    print({ pr: key, head, event: 'NONE', ...(moved ? { now: pull.head.sha } : {}) });
     return 0;
   },
 

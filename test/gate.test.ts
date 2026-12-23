@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { gate, type CodeRabbitSignal } from '../src/gate.ts';
+import { gate, unansweredBotComment, type CodeRabbitSignal } from '../src/gate.ts';
 
 const t0 = new Date('2026-11-04T10:00:00Z');
 const at = (min: number) => new Date(t0.getTime() + min * 60_000);
@@ -51,6 +51,7 @@ test('the gate follows a push during the wait and gates the new head', async () 
       return JSON.stringify({ check_runs: [{ name: 'CodeRabbit', status: check[1] === 'a' ? 'in_progress' : 'completed', conclusion: check[1] === 'a' ? null : 'success', started_at: '2026-01-01T00:00:00Z' }] });
     }
     if (path.startsWith('repos/o/r/issues/1/comments')) return '[]';
+    if (path.startsWith('repos/o/r/pulls/1/comments')) return '[[]]';
     throw new Error(`unexpected ${path}`);
   };
   const profile = { org: 'o', ghAccount: 'me', postingMode: 'post' as const, coderabbit: { login: 'coderabbitai[bot]', checkName: 'CodeRabbit' }, knowledgeGraph: null, ruleSources: [], postSuggestions: false, linkHosts: [], skills: [] };
@@ -66,4 +67,16 @@ test('a head pushed under 15 minutes ago waits to settle, with or without CodeRa
   assert.equal(run(none, { pushedMin: 0, nowMin: 6, enabled: false }).action, 'wait');
   assert.deepEqual(run(none, { pushedMin: 0, nowMin: 16, enabled: false }), { action: 'review' });
   assert.deepEqual(run(done, { pushedMin: 10, runMin: 0, nowMin: 14 }), { action: 'defer', reason: 'the author pushed under 15 minutes ago' });
+});
+
+test("a bot's unanswered comment on the head holds the review for 30 minutes, then it starts anyway", () => {
+  const input = (unansweredAt: Date | null) => gate({ enabled: false, signal: none, pushedAt: at(-60), runStartedAt: at(0), now: at(0), unansweredAt });
+  assert.equal(input(at(-10)).action, 'wait');
+  assert.equal(input(at(-31)).action, 'review');
+  assert.equal(input(null).action, 'review');
+  const bot = { id: 1, user: { login: 'b[bot]', type: 'Bot' }, original_commit_id: 'h', created_at: at(-5).toISOString() };
+  assert.deepEqual(unansweredBotComment([bot], 'h', 'author'), at(-5));
+  assert.equal(unansweredBotComment([bot, { id: 2, in_reply_to_id: 1, user: { login: 'author', type: 'User' } }], 'h', 'author'), null, 'answered');
+  assert.equal(unansweredBotComment([{ ...bot, original_commit_id: 'old' }], 'h', 'author'), null, 'an older commit');
+  assert.equal(unansweredBotComment([{ ...bot, user: { login: 'sam', type: 'User' } }], 'h', 'author'), null, 'a person');
 });

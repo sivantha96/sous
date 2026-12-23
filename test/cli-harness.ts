@@ -8,6 +8,7 @@ const FAKE_GH = `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify(args) + '\\n');
+if (args.includes('--input')) fs.appendFileSync(process.env.FAKE_GH_LOG + '.sent', fs.readFileSync(0, 'utf8').replace(/\\n/g, '\\\\n').trim() + '\\n');
 if (args[0] === 'auth') { process.stdout.write('token\\n'); process.exit(0); }
 const routes = JSON.parse(fs.readFileSync(process.env.FAKE_GH_ROUTES, 'utf8'));
 const path = args.includes('graphql') ? 'graphql' : args.find((a) => /^(repos|search|user)/.test(a)) ?? '';

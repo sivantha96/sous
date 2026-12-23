@@ -20,16 +20,19 @@ export interface Draft {
   filesTotal?: number;
   /** Comments the per-review limit left out. */
   commentsCut?: number;
+  /** Set by `sous post` when the PR moved during the review: the body names the head that was read. */
+  moved?: boolean;
 }
 
 /**
  * The review body, one line each: what a partial review did not read, and the points about the PR
  * itself, which have no diff line to sit on. Empty for a full review with no such point.
  */
-export function bodyLines(d: Pick<Draft, 'bodyPoints' | 'filesRead' | 'filesTotal' | 'commentsCut'>): string[] {
+export function bodyLines(d: Pick<Draft, 'bodyPoints' | 'filesRead' | 'filesTotal' | 'commentsCut'> & Partial<Pick<Draft, 'moved' | 'head'>>): string[] {
   const lines: string[] = [];
   const partial = d.filesRead !== undefined && d.filesTotal !== undefined && d.filesRead < d.filesTotal;
   if (partial) lines.push(`Sous read ${d.filesRead} of ${d.filesTotal} changed files; the rest were not reviewed.`);
+  if (d.moved && d.head) lines.push(`This review read ${d.head.slice(0, 12)}. Commits pushed after it are reviewed next.`);
   if (d.commentsCut) lines.push(`${d.commentsCut} more ${d.commentsCut === 1 ? 'comment was' : 'comments were'} left out by the limit per review.`);
   for (const p of d.bodyPoints ?? []) if (p.trim()) lines.push(p.trim().replace(/\s*\n\s*/g, ' '));
   return lines.length > 1 ? lines.map((l) => `- ${l}`) : lines;
@@ -93,7 +96,7 @@ export function heldBy(questions: OpenQuestion[], repo: string, n: number, f: { 
 
 export function buildReview(
   d: Draft,
-  opts: { pending: boolean; attribution: string; files: { filename: string; patch?: string }[]; suggestions?: boolean; ownPr?: boolean; questions?: OpenQuestion[] },
+  opts: { pending: boolean; attribution: string; files: { filename: string; patch?: string }[]; suggestions?: boolean; ownPr?: boolean; questions?: OpenQuestion[]; commit?: string },
 ): ReviewPayload {
   const problems = d.findings.flatMap((f) => lintFinding(f).map((p) => `${f.path}:${f.line}: ${p}`));
   for (const f of d.findings) {
@@ -120,7 +123,8 @@ export function buildReview(
 
   // The body is empty unless the review was partial or has a point about the PR itself.
   const payload: ReviewPayload = {
-    commit_id: d.head,
+    // The reviewed head, or the PR's new one when a force push dropped the reviewed head from the PR.
+    commit_id: opts.commit ?? d.head,
     body: body.length ? signed(body.join('\n'), opts.attribution, d.head) : '',
     comments: d.findings.map((f) => ({
       path: f.path,
@@ -179,9 +183,4 @@ export async function dismissOwn(gh: Gh, repo: string, n: number, reviewId: numb
   const problems = lintText(message);
   if (problems.length) throw new LintError(problems);
   await send(gh, 'PUT', `repos/${repo}/pulls/${n}/reviews/${reviewId}/dismissals`, { message, event: 'DISMISS' });
-}
-
-/** Refuses to post or mark a head the PR has moved past: comments would land on a stale commit. */
-export function assertHead(key: string, now: string, reviewed: string, what: 'posting' | 'marking'): void {
-  if (now !== reviewed) throw new Error(`${key} moved to ${now.slice(0, 12)} after this review started; not ${what} (the next run reviews the new head)`);
 }

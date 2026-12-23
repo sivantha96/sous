@@ -139,19 +139,21 @@ export function readEvents(org: string): LoggedEvent[] {
  * that dies leaves it behind, so it expires after LOCK_MINUTES.
  */
 export const LOCK_MINUTES = 90;
-const lockPath = (org: string): string => join(orgDir(org), 'run.lock');
+/** `run` covers an org's reviews; `learn` its learning round, which outlasts them and must not hold up the next run. */
+export type LockKind = 'run' | 'learn';
+const lockPath = (org: string, kind: LockKind = 'run'): string => join(orgDir(org), `${kind}.lock`);
 
-export function takeLock(org: string, session: string, now = new Date()): { ok: true } | { ok: false; heldBy: string; since: string } {
-  const held = readJson<{ session?: string; at?: string } | null>(lockPath(org), null);
+export function takeLock(org: string, session: string, now = new Date(), kind: LockKind = 'run'): { ok: true } | { ok: false; heldBy: string; since: string } {
+  const held = readJson<{ session?: string; at?: string } | null>(lockPath(org, kind), null);
   if (held?.session && held.session !== session && held.at && now.getTime() - Date.parse(held.at) < LOCK_MINUTES * 60_000) return { ok: false, heldBy: held.session, since: held.at };
-  writeJson(lockPath(org), { session, at: now.toISOString() });
+  writeJson(lockPath(org, kind), { session, at: now.toISOString() });
   return { ok: true };
 }
 
-export function releaseLock(org: string, session: string): boolean {
-  const held = readJson<{ session?: string } | null>(lockPath(org), null);
+export function releaseLock(org: string, session: string, kind: LockKind = 'run'): boolean {
+  const held = readJson<{ session?: string } | null>(lockPath(org, kind), null);
   if (held?.session !== session) return false;
-  rmSync(lockPath(org));
+  rmSync(lockPath(org, kind));
   return true;
 }
 
