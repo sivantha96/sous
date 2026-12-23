@@ -1905,7 +1905,8 @@ if (!handler) {
   process.exit(64);
 }
 handler(rest).then(
-  (code) => process.exit(code),
+  // Output to a pipe is still on its way when a command ends: past 64 KB an immediate exit cuts it off.
+  (code) => process.stdout.write('', () => process.exit(code)),
   (err: Error) => {
     console.error(err.message);
     process.exit(err instanceof LintError ? 2 : 1);
