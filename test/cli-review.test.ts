@@ -156,3 +156,12 @@ test('due stops taking PRs 40 minutes into a run, and never takes one the run al
   assert.deepEqual(next.json().take.map((d: { number: number }) => d.number), [2]);
   assert.equal(c.run(['due', '--started', 'soon'], routes).code, 1);
 });
+
+test('a command\'s output reaches a pipe whole, however long it is', () => {
+  const c = cli();
+  const lens = join(c.home, 'big.json');
+  writeFileSync(lens, JSON.stringify({ lens: 'a', candidates: Array.from({ length: 4000 }, (_, i) => ({ id: `a-${i}`, severity: 'minor', path: 'src/some/long/path.ts', line: i, claim: 'x'.repeat(100) })) }));
+  // Through a slow reader, as another process reads it: the pipe holds 64 KB.
+  const r = spawnSync('sh', ['-c', `"${process.execPath}" "${new URL('../bin/sous', import.meta.url).pathname}" candidates "${lens}" | (sleep 1; cat)`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, SOUS_HOME: c.home } });
+  assert.equal(r.stdout.trimEnd().split('\n').length, 4000);
+});
