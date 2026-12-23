@@ -46,7 +46,8 @@ export interface Finding {
 const BANNED: [RegExp, string][] = [
   [/[—–]/, 'em-dash or en-dash'],
   [/\p{Extended_Pictographic}/u, 'emoji'],
-  [/\b(please|sorry|kindly)\b/i, 'please/sorry'],
+  // Not inside a hyphenated name such as release-please.
+  [/(?<![\w-])(please|sorry|kindly)(?![\w-])/i, 'please/sorry'],
   [/\bnit:/i, '"nit:" prefix'],
   [/\b(great job|nice work|lgtm|well done|good catch)\b/i, 'praise'],
   [/\b(as an ai|i think|it seems|it appears|you might want to|consider)\b/i, 'hedge or bot phrase'],
@@ -57,7 +58,9 @@ export function lintText(text: string): string[] {
   // A zero-width, bidi or BOM character renders as nothing: a quote of one must stay the escape the file has.
   // A fresh RegExp, because INVISIBLE is global and `.test` on a global regex keeps `lastIndex` between calls.
   const invisible = new RegExp(INVISIBLE.source).test(text) ? ['invisible character (zero-width, bidi or BOM): write it as an escape such as \\uFEFF'] : [];
-  return [...BANNED.filter(([re]) => re.test(text)).map(([, what]) => what), ...invisible, ...findSecrets(text).map((s) => `${s} in text: cite where it is, never the value`)];
+  // Quoted code is not voice; an emoji is refused there too.
+  const prose = text.replace(/`[^`\n]+`/g, '``');
+  return [...BANNED.filter(([re, what]) => re.test(what === 'emoji' ? text : prose)).map(([, what]) => what), ...invisible, ...findSecrets(text).map((s) => `${s} in text: cite where it is, never the value`)];
 }
 
 export function lintFinding(f: Finding): string[] {

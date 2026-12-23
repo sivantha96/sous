@@ -113,3 +113,15 @@ test('a finding an open question holds is refused: same PR, a cite of its file w
   assert.throws(() => build(draft([major]), { pending: false, attribution: 'x', files, questions: qs }), /held by an open question/);
   assert.doesNotThrow(() => build(draft([nit]), { pending: false, attribution: 'x', files, questions: qs }));
 });
+
+test('a nearby finding on another subject is not held; moving the anchor does not get past the question; a Holds line decides alone', () => {
+  const q = (extra: string) => openQuestions(`## Which list?\n\n- **Where:** o/r#1, head \`abc\`.\n- **Evidence:** \`src/a.ts:43\` \`export const LIST = SHARED;\`; the code uses \`SHARED\`.\n${extra}`);
+  const at = (line: number, text: string, evidence: { path: string; line: number }[] = []) => ({ path: 'src/a.ts', line, text, evidence });
+  assert.equal(heldBy(q(''), 'o/r', 1, at(40, '`getSettings()` already owns this document')), undefined);
+  assert.ok(heldBy(q(''), 'o/r', 1, at(40, '`SHARED` is not the plan list')));
+  assert.ok(heldBy(q(''), 'o/r', 1, at(255, '`SHARED` is not the plan list', [{ path: 'src/a.ts', line: 43 }])));
+  assert.ok(heldBy(q(''), 'o/r', 1, at(40, 'the list is not the plan one')), 'nothing named: distance decides, as before');
+  const holds = q('- **Holds:** src/a.ts:90\n');
+  assert.ok(heldBy(holds, 'o/r', 1, at(90, 'x')));
+  assert.equal(heldBy(holds, 'o/r', 1, at(43, '`SHARED`')), undefined);
+});

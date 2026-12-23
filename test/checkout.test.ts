@@ -6,15 +6,22 @@ test('checkout fetches every branch, pruned, so stacked parents and siblings are
   assert.deepEqual(fetchArgs(7), ['fetch', '-q', '--prune', 'origin', 'pull/7/head', '+refs/heads/*:refs/remotes/origin/*']);
 });
 
-test('checkout downloads the base copies agents read, with the token', async () => {
-  const calls: { args: string[]; token?: string }[] = [];
-  const run = async (_: string, args: string[], opts: { env?: NodeJS.ProcessEnv }) => {
-    calls.push({ args, token: opts.env?.GH_TOKEN });
-    return { stdout: args[0] === 'ls-tree' ? 'AGENTS.md\n.claude/agents/x.md\n' : '' };
+test('checkout downloads the base copies agents read in one fetch, with the token, and one by one when the server refuses', async () => {
+  const at = async (refuse: boolean) => {
+    const calls: { args: string[]; token?: string }[] = [];
+    const run = async (_: string, args: string[], opts: { env?: NodeJS.ProcessEnv }) => {
+      calls.push({ args, token: opts.env?.GH_TOKEN });
+      if (refuse && args.includes('fetch')) throw new Error('not our ref');
+      return { stdout: args[0] === 'ls-tree' ? '100644 blob aaa1\tAGENTS.md\n100644 blob bbb2\t.claude/agents/x.md\n' : '' };
+    };
+    await prefetchBase(run, '/clone', 'main', ['AGENTS.md', '.claude'], { GH_TOKEN: 't' });
+    return calls;
   };
-  await prefetchBase(run, '/clone', 'main', ['AGENTS.md', '.claude'], { GH_TOKEN: 't' });
-  assert.deepEqual(calls[0]!.args, ['ls-tree', '-r', '--name-only', 'origin/main', '--', 'AGENTS.md', '.claude']);
-  assert.deepEqual(calls.slice(1).map((c) => [c.args.join(' '), c.token]), [
+  const one = await at(false);
+  assert.deepEqual(one[0]!.args, ['ls-tree', '-r', 'origin/main', '--', 'AGENTS.md', '.claude']);
+  assert.equal(one.length, 2);
+  assert.deepEqual([one[1]!.args.slice(-3), one[1]!.token], [['origin', 'aaa1', 'bbb2'], 't']);
+  assert.deepEqual((await at(true)).slice(2).map((c) => [c.args.join(' '), c.token]), [
     ['cat-file -p origin/main:AGENTS.md', 't'],
     ['cat-file -p origin/main:.claude/agents/x.md', 't'],
   ]);

@@ -10,6 +10,7 @@ One entry per question, as a `## ` heading (one line naming the decision in plai
 - **Evidence:** each fact with `path:line` at the commit it was read at, quoted when one line settles it.
 - **Options:** two to four, each with what it changes, what it costs, and who does the work. Mark the one Sous would pick, and say why in one sentence.
 - **Until then:** what Sous does while the question is open (holds a comment, keeps a thread open, skips the PR).
+- **Holds:** only when it holds a comment: that comment's anchor as `path:line` (more than one, comma-separated). Sous holds only these lines.
 
 Only what the PR's author cannot answer is asked here: Sivantha's own rule against the code, a legal, privacy, compliance or money call, and how Sous itself behaves or what it posts in Sivantha's name. A fact about the change or its domain, or the author's own design trade-off, is asked on the PR as a comment instead, and the reply-judge saves the answer.
 

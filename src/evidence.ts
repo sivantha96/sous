@@ -32,7 +32,8 @@ export function diffLines(patch: string | undefined): { RIGHT: Set<number>; LEFT
 /** Where `quote` sits: the given line if it holds it, else the one line within the slack that does. A tie, or none, fails. */
 export function locate(lines: string[], line: number, quote: string): number | null {
   const q = quote.trim();
-  if (!q) return null;
+  // A blank line is cited by an empty quote, at its exact line: a table a blank line breaks has no other proof.
+  if (!q) return lines[line - 1]?.trim() === '' ? line : null;
   if (lines[line - 1]?.includes(q)) return line;
   const near: number[] = [];
   for (let l = Math.max(1, line - QUOTE_SLACK); l <= Math.min(lines.length, line + QUOTE_SLACK); l++) if (l !== line && lines[l - 1]?.includes(q)) near.push(l);
@@ -119,7 +120,7 @@ export function verifyEvidence(findings: Finding[], ctx: EvidenceContext): { fin
     const evidence = (f.evidence ?? []).map((q) => fixQuote(q, index, 'evidence'));
     if (!f.counterEvidence?.length) problems.push({ index, problem: `${path}:${line}: no counter-evidence (the guard, caller or test checked while trying to refute it)` });
     const counterEvidence = (f.counterEvidence ?? []).map((q) => fixQuote(q, index, 'counter-evidence'));
-    const wrong = wrongSection(`${f.body}\n${f.fix ?? ''}`, evidence, ctx.read);
+    const wrong = wrongSection(`${f.body}\n${f.fix ?? ''}`, evidence, ctx.read, [f.quote ?? '', ...evidence.map((q) => q.quote)]);
     if (wrong) problems.push({ index, problem: wrong });
     const out = { ...f, path, line, evidence, counterEvidence };
     if (startLine === undefined) delete out.startLine;
@@ -134,8 +135,11 @@ const SECTION = /^#{1,6}\s+(\d+(?:\.\d+)*[a-z]?)[.\s]/;
  * A finding that cites a numbered doc section (`§3.3`) while every evidence line it quotes from a Markdown
  * file sits under another numbered heading. A cite of a parent section (`§3` for a line under 3.11) stands.
  */
-function wrongSection(text: string, evidence: Quote[], read: EvidenceContext['read']): string | null {
-  const cited = [...text.matchAll(/§\s?(\d+(?:\.\d+)*[a-z]?)/g)].map((m) => m[1]!);
+function wrongSection(text: string, evidence: Quote[], read: EvidenceContext['read'], quotes: string[]): string | null {
+  const sections = (s: string) => [...s.matchAll(/§\s?(\d+(?:\.\d+)*[a-z]?)/g)].map((m) => m[1]!);
+  // A section a quoted line already names is that line's own reference, repeated.
+  const repeated = new Set(quotes.flatMap(sections));
+  const cited = sections(text).filter((c) => !repeated.has(c));
   if (!cited.length) return null;
   const under: { q: Quote; section: string }[] = [];
   for (const q of evidence) {
@@ -232,8 +236,9 @@ export function diffFileLines(diff: string): Map<string, ReturnType<typeof diffL
 }
 
 /** `path:line` cites in a verifier's `verified` note that none of the finding's quotes show: the reader of the comment can't check them. */
-export function unshownCites(kept: { verified?: string; path?: string; line?: number; evidence?: { path?: string; line?: number }[]; counterEvidence?: { path?: string; line?: number }[] }): string[] {
-  const shown = [{ path: kept.path, line: kept.line }, ...(kept.evidence ?? []), ...(kept.counterEvidence ?? [])].filter((q) => q.path && q.line);
+export function unshownCites(kept: { verified?: string; path?: string; line?: number; evidence?: { path?: string; line?: number }[]; counterEvidence?: { path?: string; line?: number }[]; memory?: string[] }): string[] {
+  const memory = (kept.memory ?? []).flatMap((m) => (/:\d+$/.test(m) ? [{ path: m.slice(0, m.lastIndexOf(':')), line: Number(m.slice(m.lastIndexOf(':') + 1)) }] : []));
+  const shown = [{ path: kept.path, line: kept.line }, ...(kept.evidence ?? []), ...(kept.counterEvidence ?? []), ...memory].filter((q) => q.path && q.line);
   const same = (a: string, b: string) => a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
   const cites = [...(kept.verified ?? '').matchAll(/([\w@.\/\[\]()-]+\.[A-Za-z]\w*):(\d+)/g)].map((m) => ({ path: m[1]!, line: Number(m[2]) }));
   return [...new Set(cites.filter((c) => !shown.some((q) => same(q.path!, c.path) && Math.abs(q.line! - c.line) <= QUOTE_SLACK)).map((c) => `${c.path}:${c.line}`))];

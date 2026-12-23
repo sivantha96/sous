@@ -200,8 +200,11 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
         gh = await ghFor(profile.ghAccount);
         me = await whoami(gh);
       } catch (e) {
-        const why = `gh account ${profile.ghAccount} is not signed in: ${(e as Error).message.slice(0, 200)}`;
-        logEvent(org, 'blocked', { why });
+        const message = (e as Error).message;
+        // A rate limit clears by itself; a sign-in needs a person.
+        const limited = /rate limit|HTTP 429/i.test(message);
+        const why = `gh account ${profile.ghAccount} is ${limited ? 'rate limited by GitHub, try next run' : 'not signed in'}: ${message.slice(0, 200)}`;
+        logEvent(org, 'blocked', { why, cause: limited ? 'rate-limit' : 'sign-in' });
         out.push({ org, blocked: why, paused: isPaused(config, org), postingMode: profile.postingMode, due: [], skipped: [] });
         continue;
       }
@@ -248,9 +251,12 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const lock = takePrLock(org, key, session);
     if (lock.ok && head) {
       // Claimed at the head `due` listed: a push since then means the author is still working, so the next run reviews the settled head.
-      const now = (await get<{ head: { sha: string } }>(await ghFor(loadProfile(org).ghAccount), `repos/${repo}/pulls/${n}`)).head.sha;
-      if (!now.startsWith(head) && !head.startsWith(now)) {
+      const gh = await ghFor(loadProfile(org).ghAccount);
+      const now = (await get<{ head: { sha: string } }>(gh, `repos/${repo}/pulls/${n}`)).head.sha;
+      if (!sameHead(now, head)) {
         releasePrLock(org, key, session);
+        // A sha that names no commit is the caller's typo, never the author's push.
+        if (!(await get(gh, `repos/${repo}/commits/${head}`).then(() => true, () => false))) throw new Error(`pr-lock: ${head} is not a commit in ${repo}; pass due's head as printed`);
         logEvent(org, 'deferred', { pr: key, head, now, why: 'pushed since due' });
         print({ pr: key, deferred: true, now });
         return 4;
@@ -313,7 +319,9 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     if (!org || !repo || !n || !head) throw new Error('usage: sous gate <org> <owner/repo> <number> <head> [run-started-at]');
     const profile = loadProfile(org);
     const gh = await ghFor(profile.ghAccount);
-    print(await pollGate(gh, profile, repo, Number(n), head, startedAt ? new Date(startedAt) : new Date(), { sleep, budgetMs: 7 * 60_000 }));
+    const result = await pollGate(gh, profile, repo, Number(n), head, startedAt ? new Date(startedAt) : new Date(), { sleep, budgetMs: 7 * 60_000 });
+    if (result.action === 'defer') logEvent(org, 'deferred', { pr: prKey(repo, Number(n)), head: result.head, why: result.reason, stage: 'gate' });
+    print(result);
     return 0;
   },
 
@@ -373,7 +381,8 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const { stdout: changedNames } = await run('git', ['diff', '--name-only', `origin/${base}...${head}`], { cwd: clone, env });
     const { stdout: baseFiles } = await run('git', ['ls-tree', '-r', '--name-only', `origin/${base}`], { cwd: clone });
     const conventions = conventionsFor(baseFiles.split('\n').filter(Boolean), changedNames.split('\n').filter(Boolean));
-    await prefetchBase(run, clone, base, [...conventions, ...AI_CONFIG], env);
+    const ruleSources = profile.ruleSources.filter((s) => s.startsWith(`${repo}:`)).map((s) => s.slice(repo.length + 1).replace(/\/$/, ''));
+    await prefetchBase(run, clone, base, [...conventions, ...AI_CONFIG, ...ruleSources], env);
     const { stdout: diff } = await run('git', ['diff', '-U0', '--no-ext-diff', `origin/${base}...${head}`], { cwd: clone, maxBuffer: 256 * 1024 * 1024 });
     // The whole diff, exactly as git prints it, for lenses to read; the gatherer points to it instead of copying patches.
     const gitDiff = async (from: string) => (await run('git', ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', `origin/${base}...${from}`], { cwd: clone, env, maxBuffer: 256 * 1024 * 1024 })).stdout;
@@ -445,12 +454,18 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
         const sinceDiffFile = `${sinceStem}.increment.diff`;
         writeFileSync(sinceDiffFile, await git('diff', '--no-ext-diff', values.since!, head, '--', ...changed));
         extra.sinceDiffFile = sinceDiffFile;
+      } else if (changed.length) {
+        extra.sinceDiffSkipped = `${values.since!.slice(0, 12)} is not an ancestor of ${head.slice(0, 12)} (force push or rebase), so diffFile holds the whole-PR patch of the changed files`;
       }
     }
     if (mergeOnly) Object.assign(extra, { mergeOnly: true, ...(resolutionDiffFile ? { resolutionDiffFile } : {}) });
     // The PR's own files with their counts, from the range the diff file uses: never the head against today's base tip.
     const files = parseNumstat(await git('diff', '--numstat', '--no-ext-diff', `origin/${base}...${head}`));
-    print({ tree, diffFile, ...(scope ? { scope } : {}), ...extra, files, baseRef: `origin/${base}`, ...(retargetedFrom ? { baseRetargetedFrom: retargetedFrom } : {}), readInstructionsWith: `git -C ${clone} show origin/${base}:<path>`, baseConventions: conventions, excludedFromCheckout: AI_CONFIG, hiddenCharacters: hiddenInDiff(diff) });
+    const checkoutFile = `${sinceStem}.checkout.json`;
+    const out = { checkoutFile, tree, diffFile, ...(scope ? { scope } : {}), ...extra, files, baseRef: `origin/${base}`, ...(retargetedFrom ? { baseRetargetedFrom: retargetedFrom } : {}), readInstructionsWith: `git -C ${clone} show origin/${base}:<path>`, baseConventions: conventions, excludedFromCheckout: AI_CONFIG, hiddenCharacters: hiddenInDiff(diff) };
+    // The whole output, for an agent to read as it is: a hand-off retyped by a model loses fields.
+    writeJson(checkoutFile, out);
+    print(out);
     return 0;
   },
 
@@ -571,8 +586,10 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     // A review whose verifier kept a major gets the adversarial round before it posts. Checked only when the
     // verifier's file sits beside the draft, as it does for every real review: a hand-made draft or an eval's has none.
     const stem = join(dirname(file), `${draft.repo.split('/')[1]}-${draft.number}-${draft.head.slice(0, 12)}`);
-    if (existsSync(`${stem}.verified.json`) && !existsSync(`${stem}.lens-breaker2.json`) && (readJson<{ kept?: { severity?: string }[] }>(`${stem}.verified.json`, {}).kept ?? []).some((k) => k.severity === 'major')) {
-      const problems = ['the verifier kept a major and the adversarial round (review.md step 5a) has not run for this head: run it, then post'];
+    const major = (readJson<{ kept?: { severity?: string }[] }>(`${stem}.verified.json`, {}).kept ?? []).some((k) => k.severity === 'major' || k.severity === 'critical');
+    const risk = readJson<{ risk?: number }>(`${stem}.plan.json`, {}).risk ?? 0;
+    if (existsSync(`${stem}.verified.json`) && !existsSync(`${stem}.lens-breaker2.json`) && (major || risk >= 40)) {
+      const problems = [`${major ? 'the verifier kept a major' : `the plan's risk is ${risk}`} and the adversarial round (review.md step 5a) has not run for this head: run it, then post`];
       logEvent(draft.org, 'lint-refused', { pr: prKey(draft.repo, draft.number), problems });
       throw new LintError(problems);
     }
@@ -679,6 +696,9 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     }
     if (keep.length === 0 && !hasBody) throw new Error('nothing left to post after checks; record the head with sous mark --verified');
     if (keep.length > config.maxCommentsPerReview) throw new LintError([`${keep.length} comments; at most ${config.maxCommentsPerReview} per review. Keep the most severe and drop the rest`]);
+
+    const room = config.maxCommentsPerReview - keep.length;
+    if (draft.commentsCut && room > 0 && !failing.size && !dropped && !later.size) throw new LintError([`${draft.commentsCut} comments cut for the limit, but ${room} more fit: put back the ${Math.min(room, draft.commentsCut)} most severe and lower commentsCut`]);
 
     let payload;
     try {
@@ -842,10 +862,10 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
 
   /** Replies in a thread Sous started. Never in a thread you or anyone else started. */
   async reply(args) {
-    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { amend: { type: 'boolean' } } });
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { amend: { type: 'boolean' }, reopen: { type: 'boolean' } } });
     const [org, rawRepo, n, id, file] = positionals;
     const repo = rawRepo && org ? repoArg(org, rawRepo) : rawRepo;
-    if (!org || !repo || !n || !id || !file) throw new Error('usage: sous reply <org> <owner/repo> <number> <sous-comment-id> <text-file> [--amend]');
+    if (!org || !repo || !n || !id || !file) throw new Error('usage: sous reply <org> <owner/repo> <number> <sous-comment-id> <text-file> [--amend] [--reopen]');
     const config = loadConfig();
     const profile = loadProfile(org);
     const state = loadState(org);
@@ -877,6 +897,15 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       return 0;
     }
     if (lastIsReply) throw new Error(`Sous has the last word in thread ${id}; edit that reply with --amend or resolve without replying`);
+    // GitHub folds a resolved thread, so a point that is still open is reopened with the reply that says why.
+    const reopen = async () => {
+      if (!values.reopen) return false;
+      const t = await threadIdFor(gh, repo, Number(n), Number(id));
+      if (!t?.isResolved) return false;
+      await gh(['api', 'graphql', '-f', 'query=mutation($id:ID!){unresolveReviewThread(input:{threadId:$id}){thread{isResolved}}}', '-F', `id=${t.id}`]);
+      logEvent(org, 'reopened', { pr: key, thread: Number(id) });
+      return true;
+    };
     const started = new Date(Date.now() - 1000).toISOString();
     let recovered = false;
     const posted = await gh(['api', '-X', 'POST', `repos/${repo}/pulls/${n}/comments/${id}/replies`, '--input', '-'], JSON.stringify({ body }))
@@ -893,7 +922,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     if (posted.pull_request_review_id) pr.reviewIds.push(posted.pull_request_review_id);
     saveState(org, state);
     logEvent(org, 'replied', { pr: key, thread: Number(id), reply: posted.id, ...(recovered ? { recovered: true } : {}) });
-    print({ replied: posted.id });
+    print({ replied: posted.id, ...((await reopen()) ? { reopened: Number(id) } : {}) });
     return 0;
   },
 
@@ -929,7 +958,13 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const found = new Map<string, Set<string>>();
     for (const name of names) {
       try {
-        const r = await run('gh', ['search', 'code', name, '--owner', owner!, '--json', 'repository,path', '--limit', '50'], { env, maxBuffer: 16 * 1024 * 1024 });
+        const search = () => run('gh', ['search', 'code', name, '--owner', owner!, '--json', 'repository,path', '--limit', '50'], { env, maxBuffer: 16 * 1024 * 1024 });
+        // GitHub allows 10 code searches a minute: wait the minute out once, then ask again.
+        const r = await search().catch(async (e: Error & { stderr?: string }) => {
+          if (!/rate limit/i.test(`${e.stderr ?? ''}${e.message}`)) throw e;
+          await sleep(Number(process.env.SOUS_SEARCH_WAIT_SECONDS ?? 61));
+          return search();
+        });
         for (const hit of JSON.parse(r.stdout) as { repository: { nameWithOwner: string }; path: string }[]) {
           if (hit.repository.nameWithOwner.toLowerCase() === repo.toLowerCase()) continue;
           found.set(hit.repository.nameWithOwner, (found.get(hit.repository.nameWithOwner) ?? new Set()).add(hit.path));
@@ -1057,7 +1092,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const gh = await ghFor(profile.ghAccount);
     const pull = await get<{ state: string; head: { sha: string } }>(gh, `repos/${repo}/pulls/${n}`);
     const head = pull.head.sha;
-    const comments = await getAll<{ user: { login: string } | null; body: string | null; created_at: string }>(gh, `repos/${repo}/issues/${n}/comments?per_page=100`);
+    const comments = await getAll<{ user: { login: string } | null; body: string | null; created_at: string; updated_at?: string }>(gh, `repos/${repo}/issues/${n}/comments?per_page=100`);
     const reviews = await getAll<{ user: { login: string } | null; submitted_at?: string }>(gh, `repos/${repo}/pulls/${n}/reviews?per_page=100`);
     const headAt = (await get<{ commit: { committer: { date: string } } }>(gh, `repos/${repo}/commits/${head}`)).commit.committer.date;
     const askedFile = join(orgDir(org), 'reasked.json');
@@ -1318,8 +1353,11 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
         latestCache.set(key, exists ? (commits[0]?.sha ?? null) : 'deleted');
       }
       const onMain = latestCache.get(key)!;
-      if (onMain !== 'deleted' || !c.sha) return onMain;
-      // A fact from a PR branch is missing on the default branch but may still hold at its pinned commit.
+      if (!c.sha || onMain === null || (onMain !== 'deleted' && onMain.startsWith(c.sha))) return onMain;
+      // A fact pinned to a PR branch's commit holds at that commit until the PR merges.
+      const reached = `${repo}@${c.sha}`;
+      if (!latestCache.has(reached)) latestCache.set(reached, await get<{ status?: string }>(gh, `repos/${repo}/compare/${c.sha}...HEAD`).then((r) => r.status ?? null, () => null));
+      if (onMain !== 'deleted' && latestCache.get(reached) !== 'diverged') return onMain;
       const pinned = `${key}@${c.sha}`;
       if (!latestCache.has(pinned)) latestCache.set(pinned, await get(gh, `repos/${repo}/contents/${c.path}?ref=${c.sha}`).then(() => 'branch' as const, () => 'deleted' as const));
       return latestCache.get(pinned)!;
@@ -1486,7 +1524,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const drafts = join(orgDir(org), 'drafts');
     // `<repo>-<n>-<head12>.` exactly, so repo `web` PR 1 never takes repo `web-1`'s files; checkout's diff stays.
     const own = new RegExp(`^${repo.split('/')[1]!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-${n}-[0-9a-f]{12}\\.`);
-    const old = existsSync(drafts) ? readdirSync(drafts, { withFileTypes: true }).filter((e) => e.isFile() && own.test(e.name) && !e.name.endsWith('.diff')) : [];
+    const old = existsSync(drafts) ? readdirSync(drafts, { withFileTypes: true }).filter((e) => e.isFile() && own.test(e.name) && !/\.(diff|checkout\.json)$/.test(e.name)) : [];
     if (old.length && !othersDrafts) {
       const dest = join(drafts, `stale-${new Date().toISOString().slice(0, 10)}`);
       mkdirSync(dest, { recursive: true });
@@ -1537,7 +1575,10 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const p = plan(files, { stacked, orgRules: profile.ruleSources.length > 0, body: stripHidden(pull.body ?? '').text, carried });
     if (pull.head.sha) recordCapped(org, key, pull.head.sha, p.capped, carried);
     if (p.tooLarge) logEvent(org, 'skipped', { pr: key, why: `too large: ${files.reduce((s, f) => s + f.additions + f.deletions, 0)} changed lines; name the commit range to review or retarget the base` });
-    print({ ...p, ...(carried.length ? { carried } : {}), ...(noPatch.length ? { noPatch } : {}), ...(alreadyOnBase.length ? { alreadyOnBase } : {}), ...(old.length ? { staleDraftsMoved: old.length } : {}) });
+    const out = { ...p, ...(carried.length ? { carried } : {}), ...(noPatch.length ? { noPatch } : {}), ...(alreadyOnBase.length ? { alreadyOnBase } : {}) };
+    // `post` reads the risk here: a review at 40 or more needs its adversarial round.
+    if (pull.head.sha && existsSync(drafts) && !othersDrafts) writeJson(join(drafts, `${repo.split('/')[1]}-${n}-${pull.head.sha.slice(0, 12)}.plan.json`), out);
+    print({ ...out, ...(old.length ? { staleDraftsMoved: old.length } : {}) });
     return 0;
   },
 

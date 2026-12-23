@@ -28,7 +28,7 @@ test("headcheck --session refreshes the session's own locks and nobody else's", 
 test('pr-lock with a head defers a PR pushed since due and frees the lock; with no head it never reads the PR', () => {
   const c = cli();
   const lock = join(c.orgDir, 'locks', 'o-r-1.lock');
-  const pushed = c.run(['pr-lock', 'o', 'o/r', '1', 's1', 'aaa'], { 'repos/o/r/pulls/1': { head: { sha: 'bbb' } } });
+  const pushed = c.run(['pr-lock', 'o', 'o/r', '1', 's1', 'aaa'], { 'repos/o/r/pulls/1': { head: { sha: 'bbb' } }, 'repos/o/r/commits/aaa': { sha: 'aaa' } });
   assert.equal(pushed.code, 4);
   assert.deepEqual(pushed.json(), { pr: 'o/r#1', deferred: true, now: 'bbb' });
   assert.deepEqual(c.events().map((e) => [e.type, e.pr, e.why]), [['deferred', 'o/r#1', 'pushed since due']]);
@@ -56,4 +56,13 @@ test("plan leaves a PR's drafts alone while another live session holds its lock,
   assert.equal(c.run(['plan', 'o', 'o/r', '1', '--session', 's1'], routes).code, 0);
   assert.throws(() => statSync(draft), 'the holder itself starts clean');
   assert.equal(readdirSync(drafts).filter((f) => f.startsWith('stale-')).length, 1);
+});
+
+test('pr-lock names a head that is no commit as a typo: no deferral, no lock left', () => {
+  const c = cli();
+  const r = c.run(['pr-lock', 'o', 'o/r', '1', 's1', 'aaa0'], { 'repos/o/r/pulls/1': { head: { sha: 'aaa1' } } });
+  assert.equal(r.code, 1);
+  assert.match(r.err, /aaa0 is not a commit in o\/r/);
+  assert.equal(c.events().length, 0);
+  assert.throws(() => statSync(join(c.orgDir, 'locks', 'o-r-1.lock')));
 });

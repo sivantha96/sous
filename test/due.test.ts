@@ -84,7 +84,7 @@ test('a rebase skip carries the new merge base, so the next push can be incremen
     const path = args.find((a) => a.startsWith('search/') || a.startsWith('repos/')) ?? '';
     if (path.startsWith('search/')) return JSON.stringify([[{ number: 1, repository_url: 'https://api.github.com/repos/o/r' }]]);
     if (path === 'repos/o/r/pulls/1') return JSON.stringify({ number: 1, title: 't', draft: false, user: { login: 'a', type: 'User' }, head: { sha: 'h1' }, base: { ref: 'main' } });
-    if (path.startsWith('repos/o/r/pulls/1/reviews')) return '[[]]';
+    if (path.startsWith('repos/o/r/pulls/1/reviews') || path.startsWith('repos/o/r/pulls/1/comments')) return '[[]]';
     if (path.startsWith('repos/o/r/pulls/1/files')) return JSON.stringify([files]);
     if (path === 'repos/o/r/compare/h0...h1') return JSON.stringify({ status: 'diverged' });
     if (path === 'repos/o/r/compare/main...h1') return JSON.stringify({ merge_base_commit: { sha: 'm2' } });
@@ -173,4 +173,13 @@ test("a PR waiting on CodeRabbit goes after its org's ready PRs; the cap still p
   const orgs = [{ org: 'A', due: [d('A', 'a-wait', 'wait'), d('A', 'a-defer', 'defer'), d('A', 'a-review', 'review')] }, { org: 'B', due: [d('B', 'b-review', 'review')] }];
   assert.deepEqual(takeOrder(orgs, 3).map((x) => x.id), ['a-review', 'a-wait', 'b-review']);
   assert.deepEqual(takeOrder(orgs, 1).map((x) => x.id), ['a-wait']);
+});
+
+test('your thread replies never read as your review of the head; an inline review of yours still does', async () => {
+  const { replyOnlyReviews, yourLatestHead } = await import('../src/due.ts');
+  const wrappers = replyOnlyReviews([{ pull_request_review_id: 7, in_reply_to_id: 1 }, { pull_request_review_id: 8 }, { pull_request_review_id: 8, in_reply_to_id: 2 }]);
+  assert.deepEqual(wrappers, [7]);
+  const mine = (id: number) => [{ id, user: { login: 'me' }, commit_id: 'h', body: '', submitted_at: '2026-11-01' }];
+  assert.equal(yourLatestHead(mine(7), 'me', wrappers), null);
+  assert.equal(yourLatestHead(mine(8), 'me', wrappers), 'h');
 });

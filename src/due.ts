@@ -73,6 +73,13 @@ export function classify(state: OrgState, repo: string, n: number, head: string)
   return seen.head === head ? null : 'PUSHED';
 }
 
+/** Reviews that only wrap thread replies: GitHub files each reply as a review with no body, at the head of that moment. */
+export function replyOnlyReviews(comments: { in_reply_to_id?: number; pull_request_review_id?: number | null }[]): number[] {
+  const only = new Map<number, boolean>();
+  for (const c of comments) if (c.pull_request_review_id) only.set(c.pull_request_review_id, (only.get(c.pull_request_review_id) ?? true) && !!c.in_reply_to_id);
+  return [...only].filter(([, yes]) => yes).map(([id]) => id);
+}
+
 /** Your own latest review, ignoring reviews Sous posted. A head you reviewed yourself is not due. */
 export function yourLatestHead(reviews: { id?: number; user: { login: string } | null; commit_id: string; body: string | null; submitted_at?: string }[], me: string, sousReviewIds: number[] = []): string | null {
   // Sous's thread replies come wrapped in reviews under your account; `sous reply` records their ids. Your own inline-only review still counts.
@@ -186,7 +193,7 @@ export async function findDue(gh: Gh, profile: Profile, state: OrgState, me: str
       if (!askedEver(events, me, profile.org, await myTeams())) return void skipped.push({ pr: key, why: 'not asked: found only because you reviewed it; sous post would refuse (run sous ask to review it)' });
     }
     const reviews = await getAll<Parameters<typeof yourLatestHead>[0][number] & { id: number; state: string }>(gh, `repos/${repo}/pulls/${item.number}/reviews?per_page=100`);
-    if (yourLatestHead(reviews, me, seen?.reviewIds) === pull.head.sha) return;
+    if (yourLatestHead(reviews, me, [...(seen?.reviewIds ?? []), ...replyOnlyReviews(await comments())]) === pull.head.sha) return;
     // GitHub allows one pending review per person per PR, and Sous posts as you: yours blocks every post.
     const pendingReview = reviews.find((r) => r.user?.login === me && r.state === 'PENDING' && !seen?.reviewIds.includes(r.id));
     if (pendingReview) return void skipped.push({ pr: key, why: `blocked: your pending review ${pendingReview.id} (commit ${pendingReview.commit_id.slice(0, 8)}) blocks posting; submit or delete it on GitHub` });

@@ -348,3 +348,25 @@ test('prtext prints each comment id, and a reply names the comment it answers', 
   assert.match(r.out, /^- \[7\] sam on a\.ts:3: First point\.$/m);
   assert.match(r.out, /^- \[8 reply to 7\] kim on a\.ts:3: Fixed\.$/m);
 });
+
+test('reply --reopen opens a resolved Sous thread again, so a point that is still open is not folded away', () => {
+  const c = cli();
+  writeFileSync(join(c.home, 'config.json'), JSON.stringify({ orgs: ['o'], attribution: 'From the AI reviewer' }));
+  withPr(c, { ...emptyPr(HEAD), commentIds: [1] });
+  const text = join(c.home, 'r.txt');
+  writeFileSync(text, 'the second path still skips the check');
+  const thread = (isResolved: boolean) => ({ data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ id: 'T', isResolved, isOutdated: false, comments: { nodes: [{ databaseId: 1 }] } }] } } } } });
+  const routes = { 'repos/o/r/pulls/1': { head: { sha: HEAD } }, 'repos/o/r/pulls/1/comments': [{ id: 1, body: 'x', path: 'a', line: 1, user: null }], 'POST repos/o/r/pulls/1/comments/1/replies': { id: 5 }, graphql: thread(true) };
+  const r = c.run(['reply', 'o', 'o/r', '1', '1', text, '--reopen'], routes);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.json(), { replied: 5, reopened: 1 });
+  assert.ok(r.calls.some((a) => a.some((x) => x.includes('unresolveReviewThread'))));
+  assert.deepEqual(c.events().map((e) => e.type), ['replied', 'reopened']);
+});
+
+test('due says a rate limit is a wait, not an account to sign in again', () => {
+  const c = cli();
+  writeFileSync(join(c.home, 'config.json'), JSON.stringify({ orgs: ['o'] }));
+  assert.match(c.run(['due', '--org', 'o'], {}).json().orgs[0].blocked, /is not signed in/);
+  assert.equal(c.events().at(-1).cause, 'sign-in');
+});

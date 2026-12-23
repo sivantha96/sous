@@ -202,3 +202,14 @@ test('post after a force push: comments go on the new head, where GitHub takes t
   assert.equal(sent.comments.length, 2, 'the rebase changed neither file');
   assert.equal(state.head, repo.first);
 });
+
+test("checkout leaves its whole output on disk, and says why a rewritten branch has no since diff", () => {
+  const c = cli();
+  const repo = prRepo(c);
+  const full = repo.checkout(repo.first);
+  assert.deepEqual(JSON.parse(readFileSync(full.json().checkoutFile, 'utf8')), full.json());
+  const now = repo.rewrite({ 'b.ts': 'b1\nnew\nb3\n' });
+  const out = repo.checkout(now, '--since', repo.first).json();
+  assert.equal(out.sinceDiffFile, undefined);
+  assert.match(out.sinceDiffSkipped, new RegExp(`^${repo.first.slice(0, 12)} is not an ancestor of ${now.slice(0, 12)}`));
+});

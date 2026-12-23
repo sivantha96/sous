@@ -51,3 +51,9 @@ test('a stray file in orgs/ does not join the denylist', () => {
   assert.ok(list.includes('acme'));
   assert.ok(!list.includes('.DS_Store') && !list.includes('DS_Store'));
 });
+
+test("a tool's name or quoted code is not Sivantha's voice", () => {
+  assert.deepEqual(lintText('release-please skips a commit it cannot parse'), []);
+  assert.deepEqual(lintText('the step `pr-body — the description` needs a name'), []);
+  assert.deepEqual(lintText('Please fix this — now').sort(), ['em-dash or en-dash', 'please/sorry']);
+});

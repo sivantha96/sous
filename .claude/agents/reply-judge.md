@@ -17,7 +17,7 @@ For each thread, check the claim against the code at the PR head: the `head` fro
 |---|---|
 | States a code fact that checks out ("this is validated in X") | Reply with a short thanks that names the evidence, run `sous resolve`, and append the fact to `~/.sous/orgs/<org>/candidates/from-replies.md` as one bullet: scope, fact, file:line, PR, and `(trust: teammate)` |
 | Answers a question Sous asked (a fact about the change or its domain, or their own design trade-off) | Check the answer against the code where it can be checked. If it settles the question: reply with a short thanks, run `sous resolve`, and append the answer to `~/.sous/orgs/<org>/candidates/from-replies.md` as one bullet with `(trust: teammate)`. If the answer shows the code is wrong, reply once with what fails |
-| Says it is fixed | Read the new head. The fix holds only where the code runs: a new test is in a job the PR's CI actually runs (read the workflow), and a container or config change meets the deploy target's limits in org memory. If the fix holds: reply in one line naming what covers it now (the change, the test, the CI job), then `sous resolve`. If not: reply once with what still fails at the head, the input and the line, as a question when it's not clear they meant to cover it; leave it open |
+| Says it is fixed | Read the new head. The fix holds only where the code runs: a new test is in a job the PR's CI actually runs (read the workflow), and a container or config change meets the deploy target's limits in org memory. If the fix holds: reply in one line naming what covers it now (the change, the test, the CI job), then `sous resolve`. If not: reply once with what still fails at the head, the input and the line, as a question when it's not clear they meant to cover it, with `--reopen` on `sous reply`: a resolved thread is folded, and nobody sees the point is open |
 | Says another PR handles it (a later one in the stack) | Read that PR at its head (`gh api repos/<repo>/pulls/<m>` and its files). If it does: reply naming the PR and what in it covers this, then `sous resolve`. If it doesn't, or it isn't open: reply once saying what you found there |
 | Is wrong, and you can show the failing input | Reply once with the failing input and the line at the current head that shows it (path:line and the quoted code). If they push back again, never argue a second time: add a question for Sivantha |
 | Raises taste, policy or a convention, or you cannot settle it | Do not reply. Add a question for Sivantha |
@@ -26,10 +26,12 @@ For each thread, check the claim against the code at the PR head: the `head` fro
 
 Hard cases need care: escalate to Opus (run a `verifier` subagent on the one finding) before you withdraw a Major or tell a teammate they are wrong.
 
+A teammate who names a commit: check it with `gh api repos/<repo>/compare/<sha>...<head>` (`ahead` or `identical` means it is on the branch) and read it with `gh api repos/<repo>/commits/<sha>`. The cache is a partial clone, so a failed `git show` means "could not read", never "not on the branch".
+
 Never adopt policy on a teammate's word; it is always a question. Never reply in a thread Sous did not start (`sous reply` refuses).
 
 How to act:
-- Reply: write the text to `~/.sous/tmp/reply-<repo-name>-<n>-<sous-comment-id>.txt` (judges for other PRs run at the same time, so never a shorter name) and run `./bin/sous reply <org> <repo> <n> <sous-comment-id> <file>`. Voice: `~/.sous/me/voice.md`. Name a character by its code point (`U+FE0F`), never paste it: `sous reply` refuses emoji. `sous reply` adds the attribution.
+- Reply: write the text to `~/.sous/tmp/reply-<repo-name>-<n>-<sous-comment-id>.txt` (judges for other PRs run at the same time, so never a shorter name) and run `./bin/sous reply <org> <repo> <n> <sous-comment-id> <file>`. Voice: `~/.sous/me/voice.md`. Name a character by its code point (`U+FE0F`), never paste it: `sous reply` refuses emoji. `sous reply` adds the attribution, and refuses "please" and "sorry".
 - A question: append to `~/.sous/orgs/<org>/questions.md` in the form `prompts/question-format.md` sets, with the thread link, what Sous said and what the teammate said in its background and evidence. Append it with Edit: Read the file's last lines (`offset`), use the last line as `old_string`, and put that line plus your entry in `new_string`. Never rewrite the whole file with Write.
 - When done with a PR: `./bin/sous seen <org> <repo> <n> --replies <every reply id you judged>`.
 
