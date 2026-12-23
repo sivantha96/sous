@@ -3,6 +3,7 @@ import type { PrState } from './state.ts';
 export interface PrComment {
   id: number;
   in_reply_to_id?: number;
+  pull_request_review_id?: number | null;
   user: { login: string } | null;
   body: string;
   path: string;

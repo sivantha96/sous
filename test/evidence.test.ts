@@ -155,3 +155,14 @@ test('a path:line the verifier names in its note but no quote shows is listed', 
   const d = diffFileLines('diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,1 +1,2 @@\n a\n+b\ndiff --git a/old.ts b/old.ts\n--- a/old.ts\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-gone\n');
   assert.deepEqual([[...d.get('a.ts')!.RIGHT], [...d.get('old.ts')!.LEFT], [...d.get('old.ts')!.RIGHT]], [[1, 2], [1], []]);
 });
+
+test('a blank line is cited by an empty quote at its exact line, and a section a quoted line names is repeated, not cited', async () => {
+  const { locate, unshownCites } = await import('../src/evidence.ts');
+  assert.deepEqual([locate(['a', '', 'b'], 2, ''), locate(['a', 'x', 'b'], 2, ''), locate(['a', '', 'b'], 1, '')], [2, null, null]);
+  const doc = ['#### 7 A', '', 'Rules: docs/plan.md §6.1.'];
+  const md = { files: [{ filename: 'src/a.ts', patch }], tree: ['src/a.ts', 'src/g.ts', 'docs/guide.md'], read: (side: 'RIGHT' | 'LEFT', path: string) => (path === 'docs/guide.md' ? doc : ctx.read(side, path)) };
+  const f: Finding = { ...base, body: "the plan's §6.1 does not list these", evidence: [{ path: 'docs/guide.md', line: 3, quote: 'Rules: docs/plan.md §6.1.' }] };
+  assert.deepEqual(verifyEvidence([f], md).problems, []);
+  assert.equal(verifyEvidence([{ ...f, body: 'This breaks §3.3' }], md).problems.length, 1);
+  assert.deepEqual(unshownCites({ verified: 'rules/seed.md:120 asks for it, rules/seed.md:200 does not', memory: ['rules/seed.md:120'] }), ['rules/seed.md:200']);
+});

@@ -48,6 +48,14 @@ test('post refuses a review whose verifier kept a major until the adversarial ro
   assert.deepEqual(refused.calls, [], 'refused before any call to GitHub');
   writeFileSync(join(dir, 'r-1-aaaaaaaaaaaa.lens-breaker2.json'), JSON.stringify({ lens: 'breaker2', candidates: [] }));
   assert.doesNotMatch(c.run(['post', draft]).err, /adversarial round/);
+  // A risk of 40 or more needs the round too, whatever the verifier kept.
+  const risky = cli();
+  mkdirSync(join(risky.home, 'drafts'));
+  const d3 = join(risky.home, 'drafts', 'r-1-aaaaaaaaaaaa.draft.json');
+  writeFileSync(d3, JSON.stringify({ org: 'o', repo: 'o/r', number: 1, head: HEAD, findings: [] }));
+  writeFileSync(join(risky.home, 'drafts', 'r-1-aaaaaaaaaaaa.verified.json'), JSON.stringify({ kept: [], dropped: [] }));
+  writeFileSync(join(risky.home, 'drafts', 'r-1-aaaaaaaaaaaa.plan.json'), JSON.stringify({ risk: 40 }));
+  assert.match(risky.run(['post', d3]).err, /the plan's risk is 40 and the adversarial round/);
   // No major kept: nothing to wait for.
   const minor = cli();
   mkdirSync(join(minor.home, 'drafts'));

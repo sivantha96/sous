@@ -127,3 +127,10 @@ test('cost is compared per review: a run with no review is left out of the per-r
   assert.deepEqual(r.recent, { runs: 3, medianPaidTokens: 600_000, medianSeconds: 600, medianPaidTokensPerReview: 700_000, medianSecondsPerReview: 800 });
   assert.deepEqual([r.cost!.reviews, r.cost!.paidTokensPerReview, r.cost!.seconds, r.cost!.sleptSeconds], [3, 800_000, 3000, 5400]);
 });
+
+test('a skip with the same PR and reason as an earlier run is a repeat, not a new problem', () => {
+  const skip = (at: string, why: string): LoggedEvent => ({ at, type: 'skipped', pr: 'o/r#2', why });
+  const r = retro([skip('2026-11-04T00:00:01Z', 'blocked: review 1 (commit abc)'), skip('2026-11-05T00:00:01Z', 'blocked: review 1 (commit abc)'), skip('2026-11-05T00:00:02Z', 'blocked: review 1 (commit def)')], '2026-11-05T00:00:00Z');
+  assert.deepEqual(r.repeats, [{ pr: 'o/r#2', why: 'blocked: review 1 (commit abc)' }]);
+  assert.deepEqual(r.problems.map((e) => e.why), ['blocked: review 1 (commit def)']);
+});

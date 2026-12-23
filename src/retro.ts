@@ -56,6 +56,9 @@ export function retro(events: LoggedEvent[], since: string, history = 10, scope:
   const pastWithReviews = past.flatMap((u) => (reviewsOf.get(u) ? [{ u, reviews: reviewsOf.get(u)! }] : []));
   const reviews = run.filter((e) => e.type === 'reviewed' || e.type === 'adopted').length;
   const paidTokens = usage.reduce((s, u) => s + paid(u.totals), 0);
+  // A skip or block with the same PR and reason as in an earlier run is known: settled, or asked in questions.md.
+  const known = new Set(events.filter((e) => e.at < since && (e.type === 'skipped' || e.type === 'blocked')).map((e) => `${e.pr} ${e.why}`));
+  const isRepeat = (e: LoggedEvent) => (e.type === 'skipped' || (e.type === 'blocked' && !!e.pr)) && known.has(`${e.pr} ${e.why}`);
   const slept = usage.reduce((s, u) => s + (u.slept ?? 0), 0);
   const byAgent: Record<string, { paidTokens: number; seconds: number }> = {};
   for (const u of usage) {
@@ -68,7 +71,9 @@ export function retro(events: LoggedEvent[], since: string, history = 10, scope:
     reviews: run
       .filter((e) => e.type === 'reviewed' || e.type === 'adopted')
       .map((e) => (e.type === 'adopted' ? { pr: e.pr, event: 'ADOPTED', findings: typeof e.comments === 'number' ? e.comments : 0 } : { pr: e.pr, event: e.event, findings: Array.isArray(e.findings) ? e.findings.length : 0 })),
-    problems: run.filter((e) => PROBLEMS.has(e.type) && !(e.type === 'skipped' && BY_DESIGN.has(e.why as string))),
+    problems: run.filter((e) => PROBLEMS.has(e.type) && !(e.type === 'skipped' && BY_DESIGN.has(e.why as string)) && !isRepeat(e)),
+    // Shown, not counted: a repeat starts no learning round on its own.
+    repeats: run.filter((e) => isRepeat(e) && !BY_DESIGN.has(e.why as string)).map((e) => ({ pr: e.pr, why: e.why })),
     // What the review-judge scored 2 or lower this run: the reflector looks for the cause.
     lowScores: run.filter((e) => e.type === 'scored' && Object.values((e.scores ?? {}) as Record<string, number>).some((v) => v <= LOW)),
     cost: usage.length

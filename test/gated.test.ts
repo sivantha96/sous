@@ -89,6 +89,7 @@ test('the review body says what a partial review did not read and lists the poin
   assert.match(partial.body, /_From Sam's AI reviewer_\n\n<!-- sous:aaaaaaaaaaaa -->$/);
   assert.equal(partial.comments.length, 1);
   assert.deepEqual(bodyLines({ filesRead: 40, filesTotal: 347, commentsCut: 3 }), ['- Sous read 40 of 347 changed files; the rest were not reviewed.', '- 3 more comments were left out by the limit per review.']);
+  assert.deepEqual(bodyLines({ filesRead: 1, filesTotal: 13, filesNotRead: Array.from({ length: 12 }, (_, i) => `f${i}.ts`) }), ['Sous read 1 of 13 changed files; the rest were not reviewed: `f0.ts`, `f1.ts`, `f2.ts`, `f3.ts`, `f4.ts`, `f5.ts`, `f6.ts`, `f7.ts`, `f8.ts`, `f9.ts` and 2 more.']);
   assert.deepEqual(bodyLines({ moved: true, head: 'a'.repeat(40) }), ['This review read aaaaaaaaaaaa. Commits pushed after it are reviewed next.']);
   assert.deepEqual(bodyLines({ bodyPoints: ['how was this tested?\nA line on the steps would help.'] }), ['how was this tested? A line on the steps would help.']);
   // A point about the PR alone is a review: a body and no inline comment.
@@ -97,4 +98,10 @@ test('the review body says what a partial review did not read and lists the poin
   assert.throws(() => build({ bodyPoints: ['   '] }), /no findings/);
   // The body is linted like a comment.
   assert.throws(() => build({ findings: [nit], bodyPoints: ['Please add testing notes.'] }), (e: Error) => e instanceof LintError && /review body: please\/sorry/.test(e.message));
+});
+
+test("CodeRabbit's notice is dated by its last edit, and a file-count skip is no limit", () => {
+  assert.deepEqual(limitNotice([{ ...notice(0), updated_at: at(40) }], 'coderabbitai[bot]'), { at: at(40), minutes: 12 });
+  const skip = '<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n> ## Review skipped\n> This PR contains 439 files, which is 289 over the limit of 150.';
+  assert.equal(limitNotice([notice(0, skip)], 'coderabbitai[bot]'), null);
 });

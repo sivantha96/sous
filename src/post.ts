@@ -18,6 +18,8 @@ export interface Draft {
   /** On a partial review: how many changed files Sous read, and how many the PR has. */
   filesRead?: number;
   filesTotal?: number;
+  /** The changed files a partial review did not read (the plan's `capped`). */
+  filesNotRead?: string[];
   /** Comments the per-review limit left out. */
   commentsCut?: number;
   /** Set by `sous post` when the PR moved during the review: the body names the head that was read. */
@@ -28,10 +30,14 @@ export interface Draft {
  * The review body, one line each: what a partial review did not read, and the points about the PR
  * itself, which have no diff line to sit on. Empty for a full review with no such point.
  */
-export function bodyLines(d: Pick<Draft, 'bodyPoints' | 'filesRead' | 'filesTotal' | 'commentsCut'> & Partial<Pick<Draft, 'moved' | 'head'>>): string[] {
+export function bodyLines(d: Pick<Draft, 'bodyPoints' | 'filesRead' | 'filesTotal' | 'filesNotRead' | 'commentsCut'> & Partial<Pick<Draft, 'moved' | 'head'>>): string[] {
   const lines: string[] = [];
   const partial = d.filesRead !== undefined && d.filesTotal !== undefined && d.filesRead < d.filesTotal;
-  if (partial) lines.push(`Sous read ${d.filesRead} of ${d.filesTotal} changed files; the rest were not reviewed.`);
+  if (partial) {
+    const named = (d.filesNotRead ?? []).slice(0, 10).map((f) => `\`${f}\``).join(', ');
+    const more = (d.filesNotRead?.length ?? 0) - 10;
+    lines.push(`Sous read ${d.filesRead} of ${d.filesTotal} changed files; the rest were not reviewed${named ? `: ${named}${more > 0 ? ` and ${more} more` : ''}` : ''}.`);
+  }
   if (d.moved && d.head) lines.push(`This review read ${d.head.slice(0, 12)}. Commits pushed after it are reviewed next.`);
   if (d.commentsCut) lines.push(`${d.commentsCut} more ${d.commentsCut === 1 ? 'comment was' : 'comments were'} left out by the limit per review.`);
   for (const p of d.bodyPoints ?? []) if (p.trim()) lines.push(p.trim().replace(/\s*\n\s*/g, ' '));
@@ -68,30 +74,36 @@ export class LintError extends Error {
 }
 
 /** One open entry of an org's questions.md: /learn removes an entry once it is answered, so every entry is open. */
-export type OpenQuestion = { heading: string; where: string; body: string };
+export type OpenQuestion = { heading: string; where: string; body: string; holds?: string };
 
 /** Splits questions.md into its `## ` entries, each with its **Where:** line. */
 export function openQuestions(text: string): OpenQuestion[] {
   return text
     .split(/^(?=## )/m)
     .filter((e) => e.startsWith('## '))
-    .map((e) => ({ heading: e.slice(3, e.indexOf('\n') === -1 ? undefined : e.indexOf('\n')).trim(), where: /^- \*\*Where:\*\*(.*)$/m.exec(e)?.[1] ?? '', body: e }));
+    .map((e) => ({ heading: e.slice(3, e.indexOf('\n') === -1 ? undefined : e.indexOf('\n')).trim(), where: /^- \*\*Where:\*\*(.*)$/m.exec(e)?.[1] ?? '', body: e, holds: /^- \*\*Holds:\*\*(.*)$/m.exec(e)?.[1] }));
 }
 
 const escape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/** Names in backticks (identifiers, not paths or file names): what a question or a finding is about. */
+const names = (s: string): Set<string> => new Set([...s.matchAll(/`([^`\n]+)`/g)].map((m) => m[1]!.replace(/\(\)$/, '')).filter((t) => /^[A-Za-z_$][\w$.]*$/.test(t) && !/\.[a-z]{1,4}$/.test(t)));
+
 /**
- * The open question that holds a finding: its **Where:** names this PR, and it cites the finding's
- * file within 3 lines of the anchor. Its "Until then" holds the comment until Sivantha answers.
+ * The open question that holds a finding until Sivantha answers. Its **Where:** names this PR, and either its
+ * **Holds:** line lists the anchor, or (with no such line) it cites a line within 3 of the anchor or of the
+ * finding's evidence, and the two share a name when both name something. So a nearby finding on another subject
+ * posts, and moving the anchor does not get past the question.
  */
-export function heldBy(questions: OpenQuestion[], repo: string, n: number, f: { path: string; line: number }): OpenQuestion | undefined {
+export function heldBy(questions: OpenQuestion[], repo: string, n: number, f: { path: string; line: number; evidence?: { path: string; line: number }[]; text?: string }): OpenQuestion | undefined {
   const pr = new RegExp(`(^|[^\\w-])${escape(repo.split('/')[1] ?? repo)}#${n}(?!\\d)`, 'i');
-  const cite = new RegExp(`${escape(f.path)}:(\\d+)(?:-(\\d+))?`, 'g');
-  return questions.find((q) => pr.test(q.where) && [...q.body.matchAll(cite)].some((m) => {
-    const from = Number(m[1]);
-    const to = m[2] ? Number(m[2]) : from;
-    return f.line >= from - 3 && f.line <= to + 3;
-  }));
+  const cites = (text: string, spots: { path: string; line: number }[]) => spots.some((s) => [...text.matchAll(new RegExp(`${escape(s.path)}:(\\d+)(?:-(\\d+))?`, 'g'))].some((m) => s.line >= Number(m[1]) - 3 && s.line <= Number(m[2] ?? m[1]) + 3));
+  const about = names(f.text ?? '');
+  const sameSubject = (q: OpenQuestion) => {
+    const asked = names(q.body);
+    return !about.size || !asked.size || [...about].some((t) => asked.has(t));
+  };
+  return questions.find((q) => pr.test(q.where) && (q.holds !== undefined ? cites(q.holds, [f]) : cites(q.body, [f, ...(f.evidence ?? [])]) && sameSubject(q)));
 }
 
 export function buildReview(
@@ -100,7 +112,7 @@ export function buildReview(
 ): ReviewPayload {
   const problems = d.findings.flatMap((f) => lintFinding(f).map((p) => `${f.path}:${f.line}: ${p}`));
   for (const f of d.findings) {
-    const q = heldBy(opts.questions ?? [], d.repo, d.number, f);
+    const q = heldBy(opts.questions ?? [], d.repo, d.number, { path: f.path, line: f.line, evidence: f.evidence, text: `${f.body}\n${f.fix ?? ''}` });
     if (q) problems.push(`${f.path}:${f.line}: held by an open question in questions.md ("${q.heading}"); it goes to Sivantha, not the PR`);
   }
   if (!opts.suggestions) for (const f of d.findings.filter((f) => f.severity === 'suggestion')) problems.push(`${f.path}:${f.line}: suggestions are off for this org; leave them out (they still count in evals)`);

@@ -12,8 +12,11 @@ export const fetchArgs = (n: string | number, prune = true): string[] => ['fetch
  * can't reach gh's token, so a blob fetched on demand from there fails.
  */
 export async function prefetchBase(run: Run, clone: string, base: string, paths: string[], env: NodeJS.ProcessEnv): Promise<void> {
-  const { stdout } = await run('git', ['ls-tree', '-r', '--name-only', `origin/${base}`, '--', ...paths], { cwd: clone });
-  for (const f of stdout.split('\n').filter(Boolean)) await run('git', ['cat-file', '-p', `origin/${base}:${f}`], { cwd: clone, env, maxBuffer: 64 * 1024 * 1024 });
+  const { stdout } = await run('git', ['ls-tree', '-r', `origin/${base}`, '--', ...paths], { cwd: clone });
+  const rows = stdout.split('\n').flatMap((l) => (/^\d+ blob ([0-9a-f]+)\t(.+)$/.exec(l) ? [{ oid: /^\d+ blob ([0-9a-f]+)/.exec(l)![1]!, file: l.slice(l.indexOf('\t') + 1) }] : []));
+  // One round trip for all of them, as git's own lazy fetch asks; a server that refuses leaves the one-by-one reads below.
+  const fetched = rows.length === 0 || (await run('git', ['-c', 'fetch.negotiationAlgorithm=noop', 'fetch', '-q', '--no-tags', '--no-write-fetch-head', '--filter=blob:none', 'origin', ...new Set(rows.map((r) => r.oid))], { cwd: clone, env }).then(() => true, () => false));
+  if (!fetched) for (const { file: f } of rows) await run('git', ['cat-file', '-p', `origin/${base}:${f}`], { cwd: clone, env, maxBuffer: 64 * 1024 * 1024 });
 }
 
 /** Each file's own patch in a `git diff` output, without index lines and hunk headers, so a base merge that only moves lines leaves it equal. */

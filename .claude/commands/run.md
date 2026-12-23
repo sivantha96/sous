@@ -20,4 +20,4 @@ A run is non-interactive: nobody is watching it. Never stop to ask anything, and
 
 Run every subagent as an Agent call with its `subagent_type`, never through a Workflow. Never end the turn while a subagent you started is still running, unless the app started it in the background and says it will wake you when it finishes: a scheduled run ends with the turn, so anything else still running is cut off and the lock stays held.
 
-An org that `sous due` lists as `blocked` (its gh account isn't signed in) is skipped this run; say so in the last line. When a step fails for one PR, note it in that PR's line and go on with the next PR: one PR never stops the run.
+An org that `sous due` lists as `blocked` (its gh account isn't signed in, or GitHub rate limited it) is skipped this run; say which in the last line. When a step fails for one PR, note it in that PR's line and go on with the next PR: one PR never stops the run.
