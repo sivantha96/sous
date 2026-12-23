@@ -5,10 +5,10 @@ import { codeLinks, hasTestingNotes, MAX_FILES, plan, noneSections } from '../sr
 
 const f = (filename: string, additions = 10, deletions = 0) => ({ filename, additions, deletions });
 
-test('small low-risk PRs run only the core lenses', () => {
+test('a small low-risk PR names the core lenses as its full set', () => {
   const p = plan([f('src/utils/format.ts', 5), f('src/utils/format.test.ts', 5)], { stacked: false, orgRules: false });
   assert.ok(p.risk < 15);
-  assert.deepEqual(p.lenses.sort(), ['correctness', 'docs-and-decisions', 'pr-hygiene', 'tests-and-guards']);
+  assert.deepEqual(p.fullLenses!.sort(), ['correctness', 'docs-and-decisions', 'pr-hygiene', 'tests-and-guards']);
   assert.equal(p.missedPass, false);
 });
 
@@ -93,9 +93,9 @@ test('depth follows what changed: a small push, prose, a service named api, a wo
   const opts = { stacked: false, orgRules: true };
   const inc = plan([row('services/api/src/instrument.ts')], { ...opts, incremental: true });
   assert.ok(!inc.lenses.includes('breaker') && !inc.missedPass, 'a 9-line push gets the core lenses');
-  assert.ok(plan([row('services/api/src/instrument.ts', 90)], { ...opts, incremental: true }).lenses.includes('breaker'));
+  assert.ok(plan([row('services/api/src/instrument.ts', 190)], { ...opts, incremental: true }).lenses.includes('breaker'));
   const full = plan([row('services/api/src/instrument.ts')], opts);
-  assert.ok(!full.lenses.includes('contracts') && full.drivers.includes('public contracts'), 'the folder name keeps its risk but adds no contracts lens');
+  assert.ok(!full.fullLenses!.includes('contracts') && full.drivers.includes('public contracts'), 'the folder name keeps its risk but adds no contracts lens');
   assert.ok(plan([row('services/api/src/routes/orders.ts')], opts).lenses.includes('contracts'));
   const doc = plan([row('docs/decisions/2026-10-27-database-migrations.md')], opts);
   assert.ok(doc.lenses.includes('breaker') && !doc.lenses.includes('security'));
@@ -124,4 +124,23 @@ test('every lens a plan can name has its file', () => {
   const all = new Set([['docs/plans/a.md', 'services/x/src/routes/auth.ts', 'infra/a.ts', 'package.json', 'apps/a.tsx', 'db/migrations/1.sql']].flatMap((f) => plan(f.map((filename) => ({ filename, additions: 900, deletions: 0 })), { stacked: true, orgRules: true }).lenses));
   for (const l of [...all, 'missed']) assert.ok(existsSync(new URL(`../prompts/lenses/${l}.md`, import.meta.url)), l);
   assert.ok(all.size >= 12);
+});
+
+test('a small, low-risk change gets one light lens, and names the full set it may ask for', () => {
+  const opts = { stacked: false, orgRules: true };
+  const row = (filename: string, additions = 10) => ({ filename, additions, deletions: 0 });
+  const p = plan([row('packages/ui/src/button.tsx'), row('packages/ui/src/button.test.tsx', 80)], opts);
+  assert.deepEqual([p.light, p.lenses], [true, ['light']]);
+  assert.ok(p.fullLenses!.includes('correctness') && p.fullLenses!.includes('org-rules'));
+  const deep = (files: Parameters<typeof plan>[0], more = {}) => plan(files, { ...opts, ...more }).light;
+  assert.equal(deep([row('packages/ui/src/button.tsx', 101), row('a.test.ts')]), false, 'over 100 code lines');
+  assert.equal(deep([row('src/auth/session.ts', 2)]), false, 'risky paths');
+  assert.equal(deep([row('db/migrations/1.sql', 1)]), false);
+  assert.equal(deep([row('.github/workflows/ci.yml', 1)]), false);
+  assert.equal(deep([row('services/x/src/routes/orders.ts', 2)]), false, 'a published route');
+  assert.equal(deep([row('docs/plans/a.md', 3)]), false, 'a plan');
+  assert.equal(deep([row('services/api/src/worker.ts', 9), row('docs/guides/orders.md', 4)]), true, 'ordinary paths add up to no depth on a change this small');
+  assert.equal(deep(Array.from({ length: 16 }, (_, i) => row(`src/f${i}.ts`, 1))), false, 'too many files');
+  assert.equal(deep([row('src/a.ts', 2)], { carried: ['src/a.ts'] }), false, 'a file never read before');
+  assert.equal(deep([row('src/auth/session.ts', 2)], { incremental: true }), true, 'a small push to a PR already read in full');
 });

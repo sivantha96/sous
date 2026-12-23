@@ -257,7 +257,8 @@ test('prepare checks out, plans and writes one context file with what each lens 
   assert.equal(r.code, 0, r.err);
   const out = r.json();
   assert.deepEqual([out.filesRead, out.filesTotal, out.draftStem.endsWith(`r-1-${head.slice(0, 12)}`)], [4, 4, true]);
-  assert.ok(out.lenses.includes('correctness') && existsSync(out.prText) && existsSync(out.diffFile));
+  assert.deepEqual([out.light, out.lenses, out.fullLenses.includes('correctness')], [true, ['light'], true]);
+  assert.ok(existsSync(out.prText) && existsSync(out.diffFile));
   const text = readFileSync(out.contextFile, 'utf8');
   const has = (...parts: string[]) => { for (const p of parts) assert.ok(text.includes(p), `missing: ${p}\n${text}`); };
   has(`Checkout (read every file here): ${out.tree}`, 'b.ts (+0/-1)', 'new.ts (+2/-0; new, 3 lines); declares `added`, `helper`');
