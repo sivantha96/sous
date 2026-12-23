@@ -10,9 +10,10 @@ import { CODEOWNERS_PATHS, parseCodeowners, unownedChanges } from './owners.ts';
 import { dropBotBoilerplate } from './boilerplate.ts';
 import { limitNotice, reaskDue, REASK_BODY } from './reask.ts';
 import { findSkill } from './skills.ts';
-import { changedPatches, conventionsFor, diffFiles, fetchArgs, fetchLocked, filesIn, generatedGlobs, headMove, parseNumstat, prefetchBase, sameHead, type HeadMove } from './checkout.ts';
+import { changedPatches, conventionsFor, diffFiles, diffSizes, fetchArgs, fetchLocked, filesIn, generatedGlobs, headMove, parseNumstat, prefetchBase, sameHead, type HeadMove } from './checkout.ts';
 import { helpFor } from './help.ts';
-import { findDue, patchId, takeOrder } from './due.ts';
+import { findDue, mapLimit, patchId, takeOrder } from './due.ts';
+import { changedNames, relevant, renderContext, trimBullet, type Comment, type ContextInput } from './context.ts';
 import { pollGate } from './gate.ts';
 import { get, getAll, ghFor, send, whoami } from './gh.ts';
 import { appendLine, focusPath, meDir, orgDir, readJson, sousHome, writeJson } from './home.ts';
@@ -341,7 +342,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       print({ stop: live.merged_at ? 'merged' : 'closed', at: live.merged_at });
       return 3;
     }
-    // A push between `due` and here: stop before the gatherer, the first paid stage, as a head check would later.
+    // A push between `due` and here: stop before the lenses, the first paid stage, as a head check would later.
     if (live && !sameHead(live.head.sha, head)) {
       logEvent(org, 'moved', { pr: prKey(repo, Number(n)), head, now: live.head.sha, stage: 'checkout' });
       print({ moved: true, now: live.head.sha });
@@ -384,7 +385,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const ruleSources = profile.ruleSources.filter((s) => s.startsWith(`${repo}:`)).map((s) => s.slice(repo.length + 1).replace(/\/$/, ''));
     await prefetchBase(run, clone, base, [...conventions, ...AI_CONFIG, ...ruleSources], env);
     const { stdout: diff } = await run('git', ['diff', '-U0', '--no-ext-diff', `origin/${base}...${head}`], { cwd: clone, maxBuffer: 256 * 1024 * 1024 });
-    // The whole diff, exactly as git prints it, for lenses to read; the gatherer points to it instead of copying patches.
+    // The whole diff, exactly as git prints it, for lenses to read; the context file points to it.
     const gitDiff = async (from: string) => (await run('git', ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', `origin/${base}...${from}`], { cwd: clone, env, maxBuffer: 256 * 1024 * 1024 })).stdout;
     const full = await gitDiff(head);
     let scope: { changed: string[]; unchanged: string[]; carried?: string[] } | { full: true } | undefined;
@@ -426,7 +427,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       }
     }
     const keep = scope && 'changed' in scope ? new Set(scope.changed) : null;
-    // Lockfiles and generated output stay out of what lenses read; the gatherer lists them by name.
+    // Lockfiles and generated output stay out of what lenses read; the context file lists them by name.
     const shown = full
       .split(/^(?=diff --git )/m)
       .filter((p) => {
@@ -448,17 +449,36 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     }
     if (keep && keep.size) {
       const changed = [...keep].filter((f) => !isNoise(f));
-      extra.sinceNumstat = await git('diff', '--numstat', '--no-renames', values.since!, head, '--', ...keep).then((o) => parseNumstat(o).map((r) => ({ file: r.path, added: r.added, deleted: r.deleted })), () => []);
-      // A plain push: since..head is exactly what is new. After a force push it would carry the base's changes, so leave it out.
-      if (changed.length && (await run('git', ['merge-base', '--is-ancestor', values.since!, head], { cwd: clone }).then(() => true, () => false))) {
+      const ancestor = await run('git', ['merge-base', '--is-ancestor', values.since!, head], { cwd: clone }).then(() => true, () => false);
+      // The reviewed head with today's base merged in: against it, the head shows only what the author did since.
+      // Against the reviewed head itself, a merge of the base shows the base's own edits to the PR's files too.
+      const [baseThen, baseNow] = await Promise.all([values.since!, head].map((h) => git('merge-base', `origin/${base}`, h).then((o) => o.trim(), () => '')));
+      const merged = ancestor && baseNow && baseThen !== baseNow;
+      const synthetic = merged ? await git('merge-tree', '--write-tree', values.since!, baseNow!).then((o) => o.split('\n')[0]!.trim(), () => null) : null;
+      const counts = async (...range: string[]) => new Map(parseNumstat(await git('diff', '--numstat', '--no-renames', ...range, '--', ...keep)).map((r) => [r.path, r]));
+      const increment = await counts(synthetic ?? values.since!, head).catch(() => new Map());
+      // A merge that conflicts has no such tree: for a file the base swelled, the PR's own diff is the smaller true picture.
+      const own = merged && !synthetic ? await counts(`origin/${base}...${head}`).catch(() => new Map()) : new Map();
+      const size = (r?: { added: number; deleted: number }) => (r ? r.added + r.deleted : 0);
+      const useOwn = new Set(changed.filter((f) => own.has(f) && size(own.get(f)) < size(increment.get(f))));
+      extra.sinceNumstat = [...keep].flatMap((f) => {
+        const r = useOwn.has(f) ? own.get(f) : increment.get(f);
+        return r ? [{ file: f, added: r.added, deleted: r.deleted }] : [];
+      });
+      if (merged) extra.baseMergedInRange = true;
+      if (changed.length && ancestor) {
         const sinceDiffFile = `${sinceStem}.increment.diff`;
-        writeFileSync(sinceDiffFile, await git('diff', '--no-ext-diff', values.since!, head, '--', ...changed));
+        const rest = changed.filter((f) => !useOwn.has(f));
+        const parts = [rest.length ? await git('diff', '--no-ext-diff', synthetic ?? values.since!, head, '--', ...rest) : '', useOwn.size ? await git('diff', '--no-ext-diff', `origin/${base}...${head}`, '--', ...useOwn) : ''];
+        writeFileSync(sinceDiffFile, parts.join(''));
         extra.sinceDiffFile = sinceDiffFile;
       } else if (changed.length) {
         extra.sinceDiffSkipped = `${values.since!.slice(0, 12)} is not an ancestor of ${head.slice(0, 12)} (force push or rebase), so diffFile holds the whole-PR patch of the changed files`;
       }
     }
     if (mergeOnly) Object.assign(extra, { mergeOnly: true, ...(resolutionDiffFile ? { resolutionDiffFile } : {}) });
+    // The resolutions are the whole increment of a merge-only push, so they are its size too.
+    if (resolutionDiffFile && keep?.size) extra.sinceNumstat = [...diffSizes(readFileSync(resolutionDiffFile, 'utf8'))].map(([file, r]) => ({ file, ...r }));
     // The PR's own files with their counts, from the range the diff file uses: never the head against today's base tip.
     const files = parseNumstat(await git('diff', '--numstat', '--no-ext-diff', `origin/${base}...${head}`));
     const checkoutFile = `${sinceStem}.checkout.json`;
@@ -517,7 +537,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
 
   /**
    * The PR's own words (title, body, reviews, comments) with hidden text removed, for the
-   * gatherer's `.pr-text.md`. Replay passes --before and --exclude so the answers stay out.
+   * lenses' `.pr-text.md`. Replay passes --before and --exclude so the answers stay out.
    */
   async prtext(args) {
     const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { before: { type: 'string' }, exclude: { type: 'string' }, json: { type: 'boolean' }, out: { type: 'string' } } });
@@ -565,7 +585,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     parts.push(`Hidden content removed: ${removed} item(s).`);
     const text = parts.join('\n\n');
     if (values.out !== undefined) {
-      // The gatherer's pr-text file, written here so no agent retypes hundreds of lines of it.
+      // The lenses' pr-text file, written here so no agent retypes hundreds of lines of it.
       mkdirSync(drafts, { recursive: true });
       writeFileSync(resolve(values.out), `${text}\n`);
       print({ file: resolve(values.out), lines: text.split('\n').length, hiddenRemoved: removed });
@@ -956,12 +976,14 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     }
     // The org's other repos, cloned or not: GitHub code search, once per name, run here because an agent's own search is refused.
     const found = new Map<string, Set<string>>();
+    let waited = false;
     for (const name of names) {
       try {
         const search = () => run('gh', ['search', 'code', name, '--owner', owner!, '--json', 'repository,path', '--limit', '50'], { env, maxBuffer: 16 * 1024 * 1024 });
         // GitHub allows 10 code searches a minute: wait the minute out once, then ask again.
         const r = await search().catch(async (e: Error & { stderr?: string }) => {
-          if (!/rate limit/i.test(`${e.stderr ?? ''}${e.message}`)) throw e;
+          if (waited || !/rate limit/i.test(`${e.stderr ?? ''}${e.message}`)) throw e;
+          waited = true;
           await sleep(Number(process.env.SOUS_SEARCH_WAIT_SECONDS ?? 61));
           return search();
         });
@@ -1436,7 +1458,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
    */
   async stagekey(args) {
     const [org, stage, head, lens] = args;
-    if (!org || !stage || !head) throw new Error('usage: sous stagekey <org> <gatherer|lens|verifier> <head> [lens]');
+    if (!org || !stage || !head) throw new Error('usage: sous stagekey <org> <lens|verifier> <head> [lens]');
     const here = join(import.meta.dirname, '..');
     const hashFile = (p: string) => (existsSync(p) ? createHash('sha256').update(readFileSync(p)).digest('hex') : 'none');
     const memoryHead = (await run('git', ['rev-parse', 'HEAD'], { cwd: orgDir(org) }).catch(() => ({ stdout: 'none' }))).stdout.trim();
@@ -1560,19 +1582,25 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const whole = listed.filter((f) => !alreadyOnBase.includes(f.filename)).map(({ patch: _patch, ...f }) => f);
     let files = whole;
     if (values.since) {
-      // An incremental review is sized by the range it reads, kept to the PR's own files so a base merge doesn't count.
-      const own = new Set(files.map((f) => f.filename));
-      const head = (await get<{ head: { sha: string } }>(gh, `repos/${repo}/pulls/${n}`)).head.sha;
-      const range = (await get<{ files?: { filename: string; additions: number; deletions: number }[] }>(gh, `repos/${repo}/compare/${values.since}...${head}`)).files ?? [];
-      // The compare API stops at 300 files; a cut-off list would under-size the review, so keep the whole PR then.
-      if (range.length < 300) files = range.filter((f) => own.has(f.filename));
+      // An incremental review is sized by what its checkout found new. GitHub's compare list is the fallback: it
+      // holds the base's files after a merge, stops at 300, and covers the whole PR after a rebase.
+      const own = new Map(files.map((f) => [f.filename, f]));
+      const head = pull.head.sha ?? '';
+      const checkout = readJson<{ scope?: { changed?: string[] }; sinceNumstat?: { file: string; added: number; deleted: number }[] }>(join(drafts, `${repo.split('/')[1]}-${n}-${head.slice(0, 12)}.since-${values.since.slice(0, 12)}.checkout.json`), {});
+      if (checkout.scope?.changed) {
+        const size = new Map((checkout.sinceNumstat ?? []).map((r) => [r.file, r]));
+        files = checkout.scope.changed.flatMap((f) => (own.has(f) ? [{ ...own.get(f)!, ...(size.has(f) ? { additions: size.get(f)!.added, deletions: size.get(f)!.deleted } : {}) }] : []));
+      } else {
+        const range = (await get<{ files?: { filename: string; additions: number; deletions: number }[] }>(gh, `repos/${repo}/compare/${values.since}...${head}`)).files ?? [];
+        if (range.length < 300) files = range.filter((f) => own.has(f.filename));
+      }
     }
     const key = prKey(repo, Number(n));
     // Files an earlier run's cap left unread join an incremental review, after its own files.
     const carried = values.since ? carriedFor(org, key, pull.head.sha ?? '').filter((c) => whole.some((f) => f.filename === c)) : [];
     for (const c of carried) if (!files.some((f) => f.filename === c)) files = [...files, whole.find((f) => f.filename === c)!];
     const stacked = pull.base.ref !== (pull.head.repo?.default_branch ?? 'main');
-    const p = plan(files, { stacked, orgRules: profile.ruleSources.length > 0, body: stripHidden(pull.body ?? '').text, carried });
+    const p = plan(files, { stacked, orgRules: profile.ruleSources.length > 0, body: stripHidden(pull.body ?? '').text, carried, incremental: !!values.since });
     if (pull.head.sha) recordCapped(org, key, pull.head.sha, p.capped, carried);
     if (p.tooLarge) logEvent(org, 'skipped', { pr: key, why: `too large: ${files.reduce((s, f) => s + f.additions + f.deletions, 0)} changed lines; name the commit range to review or retarget the base` });
     const out = { ...p, ...(carried.length ? { carried } : {}), ...(noPatch.length ? { noPatch } : {}), ...(alreadyOnBase.length ? { alreadyOnBase } : {}) };
@@ -1633,6 +1661,150 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       if (!done) skipped.push({ link, why: 'ref or path not found' });
     }
     print({ saved, skipped });
+    return 0;
+  },
+
+  /**
+   * Everything a review needs before its first subagent, in one call: the checkout, the plan, the linked code, the
+   * PR's words and the context file the lenses read. Exits as `checkout` does: 3 when the PR merged or closed, 4
+   * when it was pushed since (run it again at the printed `now`).
+   */
+  async prepare(args) {
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { since: { type: 'string' }, session: { type: 'string' }, replay: { type: 'boolean' }, before: { type: 'string' }, exclude: { type: 'string' } } });
+    const [org, rawRepo, n, head, baseArg] = positionals;
+    const repo = rawRepo && org ? repoArg(org, rawRepo) : rawRepo;
+    if (!org || !repo || !n || !head || !baseArg || (values.replay && !values.before)) throw new Error('usage: sous prepare <org> <owner/repo> <number> <head> <base> [--since <reviewed head>] [--session <id>] [--replay --before <iso> --exclude <login>]');
+    // Each part is this CLI's own command, so it means the same here as when an agent runs it alone.
+    const self = async (...a: string[]) =>
+      run(process.execPath, [join(import.meta.dirname, 'cli.ts'), ...a], { maxBuffer: 256 * 1024 * 1024 }).then(
+        (r) => ({ code: 0, out: r.stdout }),
+        (e: { code?: number; stdout?: string; stderr?: string; message: string }) => {
+          if (typeof e.code === 'number' && e.stdout?.trim()) return { code: e.code, out: e.stdout };
+          throw new Error(`${a[0]}: ${(e.stderr || e.message).trim()}`);
+        },
+      );
+    const sinceArgs = values.since ? ['--since', values.since] : [];
+    const checked = await self('checkout', org, repo, n, head, baseArg, ...sinceArgs, ...(values.replay ? ['--replay'] : []));
+    const checkout = JSON.parse(checked.out) as ContextInput['checkout'] & { nothingNew?: string; checkoutFile: string; baseConventions: string[] };
+    if (checked.code !== 0 || checkout.nothingNew) {
+      console.log(checked.out.trim());
+      return checked.code;
+    }
+    const profile = loadProfile(org);
+    const gh = await ghFor(profile.ghAccount);
+    type Pull = { number: number; title: string; body: string | null; user: { login: string } | null; head: { ref: string; sha: string; repo: { default_branch: string } | null }; base: { ref: string } };
+    const pull = await get<Pull>(gh, `repos/${repo}/pulls/${n}`);
+    const base = checkout.baseRef.replace(/^origin\//, '');
+    // A replay case is the PR as it was: it is planned from its own checkout, never from the live PR.
+    const planned = values.replay
+      ? plan(checkout.files.filter((f) => !isNoise(f.path)).map((f) => ({ filename: f.path, additions: f.added, deletions: f.deleted })), { stacked: base !== (pull.head.repo?.default_branch ?? 'main'), orgRules: profile.ruleSources.length > 0, body: stripHidden(pull.body ?? '').text })
+      : (JSON.parse((await self('plan', org, repo, n, ...sinceArgs, ...(values.session ? ['--session', values.session] : []))).out) as ContextInput['plan'] & ReturnType<typeof plan>);
+    if (planned.tooLarge) {
+      print({ tooLarge: true, files: checkout.files.length, base });
+      return 0;
+    }
+    const stem = join(orgDir(org), 'drafts', `${repo.split('/')[1]}-${n}-${head.slice(0, 12)}`);
+    const clone = join(sousHome(), 'cache', repo);
+    const { stdout: token } = await run('gh', ['auth', 'token', '--user', profile.ghAccount]);
+    const env = { ...process.env, GH_TOKEN: token.trim() };
+    const git = async (cwd: string, ...a: string[]) => (await run('git', ['-c', 'core.quotePath=false', ...a], { cwd, env, maxBuffer: 256 * 1024 * 1024 })).stdout;
+    const prText = `${stem}.pr-text.md`;
+    const words = [...(values.before ? ['--before', values.before] : []), ...(values.exclude ? ['--exclude', values.exclude] : [])];
+    const shown = (x: Comment & { created_at?: string; submitted_at?: string }) => x.user?.login !== values.exclude && (!values.before || (x.created_at ?? x.submitted_at ?? '') < values.before);
+    const parse = async <T>(p: Promise<{ out: string }>, none: T): Promise<T> => p.then((r) => JSON.parse(r.out) as T, () => none);
+    const diff = readFileSync(checkout.diffFile, 'utf8');
+    const paths = checkout.files.map((f) => f.path);
+
+    const [, linked, owned, skills, threads, memory, comments, reviews, conversation, checks, open] = await Promise.all([
+      self('prtext', org, repo, n, '--out', prText, ...words),
+      parse<{ saved: { link: string; file: string }[]; skipped: { link: string; why: string }[] }>(self('links', org, repo, n), { saved: [], skipped: [] }),
+      parse<{ unowned: unknown[] }>(self('owners', org, repo, n, base), { unowned: [] }),
+      parse<{ name: string; file: string | null }[]>(self('skills', org, repo, n), []),
+      parse<ContextInput['threads']>(self('threads', org, repo, n), []),
+      parse<{ at: string; trust: string; text: string }[]>(self('memory', org, repo, n), []),
+      getAll<Comment>(gh, `repos/${repo}/pulls/${n}/comments?per_page=100`),
+      getAll<Comment>(gh, `repos/${repo}/pulls/${n}/reviews?per_page=100`),
+      getAll<Comment>(gh, `repos/${repo}/issues/${n}/comments?per_page=100`),
+      values.replay ? null : get<{ check_runs: { name: string; status: string; conclusion: string | null }[] }>(gh, `repos/${repo}/commits/${head}/check-runs?per_page=100`).then((r) => r.check_runs.map((x) => ({ name: x.name, conclusion: x.conclusion ?? x.status }))),
+      values.replay ? [] : getAll<Pull>(gh, `repos/${repo}/pulls?state=open&per_page=100`),
+    ]);
+
+    // Sibling PRs: same base, files in the deepest folder all of this PR's files share. At the repo's root everything is a sibling, so none is listed.
+    const dirs = paths.map((p) => p.split('/').slice(0, -1));
+    const shared = (dirs[0] ?? []).filter((_, i) => dirs.every((d) => d.slice(0, i + 1).join('/') === dirs[0]!.slice(0, i + 1).join('/'))).join('/');
+    const others = open.filter((p) => p.number !== Number(n));
+    const near = shared ? others.filter((p) => p.base.ref === base).slice(0, 15) : [];
+    const siblings = (await mapLimit(near, 6, async (p) => ({ number: p.number, head: p.head.sha, files: (await getAll<{ filename: string }>(gh, `repos/${repo}/pulls/${p.number}/files?per_page=100`).catch(() => [])).map((f) => f.filename).filter((f) => f.startsWith(`${shared}/`) && !paths.includes(f)) }))).filter((p) => p.files.length).slice(0, 10);
+    const parent = others.find((p) => p.head.ref === base);
+
+    // Rule files as the base has them, copied out so every lens opens the same ones without git.
+    const rulesDir = `${stem}.rules`;
+    mkdirSync(rulesDir, { recursive: true });
+    const rules: ContextInput['rules'] = [];
+    const copy = (path: string, text: string, why: string, headings: string[]) => {
+      const file = join(rulesDir, path.replaceAll('/', '__'));
+      writeFileSync(file, text);
+      rules.push({ path, copy: file, headings, why });
+    };
+    const outline = (text: string) => text.split('\n').flatMap((l, i) => (/^#{1,3} /.test(l) ? [`${i + 1}: ${l.replace(/^#+ /, '')}`] : [])).slice(0, 40);
+    for (const path of checkout.baseConventions) {
+      const text = await git(clone, 'show', `origin/${base}:${path}`).catch(() => null);
+      if (text) copy(path, text, path.includes('/') ? `covers ${path.slice(0, path.lastIndexOf('/'))}/` : 'the whole repo', outline(text));
+    }
+    const terms = [...diffTerms(diffFiles(diff)), ...paths.flatMap((p) => p.split(/[/._-]/))];
+    for (const source of profile.ruleSources) {
+      const [from, path] = [source.slice(0, source.indexOf(':')), source.slice(source.indexOf(':') + 1).replace(/\/$/, '')];
+      const cwd = join(sousHome(), 'cache', from);
+      const ref = from.toLowerCase() === repo.toLowerCase() ? `origin/${base}` : 'origin/HEAD';
+      if (!existsSync(cwd) || rules.some((r) => r.path === path && ref !== 'origin/HEAD')) continue;
+      // Every line of the source in one read, by file: a folder of decisions has hundreds.
+      const lines = await git(cwd, 'grep', '-I', '-n', '', ref, '--', path).catch(() => '');
+      const files = new Map<string, string[]>();
+      for (const l of lines.split('\n')) {
+        const m = /^[^:]+:(.+?):\d+:(.*)$/.exec(l);
+        if (m) files.set(m[1]!, [...(files.get(m[1]!) ?? []), m[2]!]);
+      }
+      const all = [...files].map(([p, l]) => ({ path: p, text: l.join('\n') }));
+      if (all.length === 1) copy(all[0]!.path, all[0]!.text, 'a rule source', outline(all[0]!.text));
+      else for (const hit of relevant(all, terms)) {
+        const text = all.find((f) => f.path === hit.path)!.text;
+        copy(hit.path, text, `matches ${hit.hits.join(', ')}`, [/^description: (.+)$/m.exec(text)?.[1] ?? outline(text)[0] ?? ''].filter(Boolean));
+      }
+    }
+
+    const added: ContextInput['added'] = {};
+    for (const part of diff.split(/^(?=diff --git )/m).filter((p) => /^new file mode /m.test(p))) {
+      const path = /^diff --git a\/.+? b\/(.+)$/m.exec(part)![1]!;
+      const file = join(checkout.tree, path);
+      if (!existsSync(file) || !planned.order.includes(path)) continue;
+      const lines = readFileSync(file, 'utf8').split('\n');
+      const name = path.endsWith('.md') ? /^## (.+)$/ : /^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:const|let|function|class|type|interface|enum|def)\s+([A-Za-z_$][\w$]*)/;
+      added[path] = { lines: lines.length, names: lines.flatMap((l) => name.exec(l)?.[1] ?? []) };
+    }
+
+    const names = changedNames(diff);
+    const elsewhere = names.length ? await parse<{ repo: string; matches?: string[]; error?: string }[]>(self('grep', org, repo, ...names.slice(0, 5)), [{ repo: '*', error: 'the search failed' }]) : [];
+    const failed = elsewhere.some((r) => r.error);
+    const uses = await Promise.all(names.map(async (name, i) => {
+      const inRepo = (await git(clone, 'grep', '-l', '-w', '-F', name, head).catch(() => '')).split('\n').filter(Boolean).map((l) => l.slice(l.indexOf(':') + 1)).filter((f) => !paths.includes(f)).slice(0, 8);
+      const hits = elsewhere.filter((r) => r.matches?.length).map((r) => r.repo);
+      return { name, inRepo, elsewhere: i >= 5 ? 'not established' : `${hits.length ? `a match for one of these names in ${[...new Set(hits)].join(', ')}` : 'no match'}${failed ? '; the search did not finish, so not established' : ''}` };
+    }));
+
+    const questionsFile = join(orgDir(org), 'questions.md');
+    const contextFile = `${stem}.context.md`;
+    writeFileSync(contextFile, renderContext({
+      repo, number: Number(n), head, title: stripHidden(pull.title).text, base, headRef: pull.head.ref, prText, checkout, ...(values.since ? { since: values.since } : {}), plan: planned, added,
+      stacked: { ...(parent ? { parent: { number: parent.number, head: parent.head.sha } } : {}), children: others.filter((p) => p.base.ref === pull.head.ref).map((p) => ({ number: p.number, ref: p.head.ref, head: p.head.sha })), siblings },
+      comments: comments.filter(shown), threads, reviews: reviews.filter(shown), conversation: conversation.filter(shown), author: pull.user?.login ?? 'ghost', checks, rules,
+      memory: memory.map((m) => ({ at: m.at, trust: m.trust, text: trimBullet(m.text) })),
+      questions: existsSync(questionsFile) ? openQuestions(readFileSync(questionsFile, 'utf8')) : [],
+      unowned: owned.unowned, skills, links: [...linked.saved.map((l) => `${l.link}, saved at ${l.file}`), ...linked.skipped.map((l) => `${l.link}, not saved: ${l.why}`)], uses,
+    }));
+    print({
+      contextFile, prText, tree: checkout.tree, diffFile: checkout.diffFile, ...(checkout.sinceDiffFile ? { sinceDiffFile: checkout.sinceDiffFile } : {}), draftStem: stem,
+      risk: planned.risk, lenses: planned.lenses, missedPass: planned.missedPass, filesRead: planned.order.length - planned.capped.length, filesTotal: planned.order.length, capped: planned.capped.slice(0, 10),
+    });
     return 0;
   },
 

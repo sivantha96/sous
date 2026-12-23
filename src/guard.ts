@@ -12,7 +12,6 @@ import { parseCommandLine, validateStage } from './vendor/shell-policy.ts';
 export type Role = 'reader' | 'writer' | 'reply-judge' | 'reflector' | 'main';
 
 const ROLES: Record<string, Role> = {
-  gatherer: 'reader',
   lens: 'reader',
   verifier: 'reader',
   'match-judge': 'reader',
@@ -29,8 +28,8 @@ export const roleOf = (agentType: string | undefined): Role => (agentType ? (ROL
 /** `sous` subcommands each role may run. Everything else in sous writes to GitHub or memory. */
 const SOUS: Record<Role, string[]> = {
   // `headcheck` and `head` only read a PR's head from GitHub (headcheck also logs a `moved` event, as `gate` does),
-  // so a gatherer, or a subagent the guard doesn't know, can still stop on a moved head.
-  reader: ['status', 'noise', 'checkout', 'gate', 'memory', 'facts', 'decisions', 'plan', 'links', 'stagekey', 'stats', 'prtext', 'owners', 'skills', 'threads', 'grep', 'candidates', 'headcheck', 'head'],
+  // so a lens, or a subagent the guard doesn't know, can still stop on a moved head.
+  reader: ['status', 'noise', 'checkout', 'memory', 'facts', 'decisions', 'links', 'stagekey', 'stats', 'prtext', 'owners', 'skills', 'threads', 'grep', 'candidates', 'headcheck', 'head'],
   writer: ['status', 'noise', 'post', 'mark', 'memory', 'decisions'],
   'reply-judge': ['status', 'checkout', 'reply', 'resolve', 'seen', 'memory', 'facts'],
   reflector: ['status', 'leak-check', 'score', 'facts', 'memory', 'stats', 'tokens', 'stagekey', 'evalrun'],
@@ -250,7 +249,7 @@ export function checkFocus(input: HookInput, home = sousHome()): Verdict {
 
 /**
  * The verifier and writer judge findings against the code, never the PR's own words: a judge that
- * reads the author's text can be addressed by it. They are refused the gatherer's PR-text file.
+ * reads the author's text can be addressed by it. They are refused the PR-text file.
  */
 const BLIND = new Set(['verifier', 'writer', 'review-judge']);
 const PR_TEXT = /\.pr-text\.md\b/;

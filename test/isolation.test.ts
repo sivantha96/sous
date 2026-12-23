@@ -31,7 +31,7 @@ test('a session focused on one org cannot touch another org, its subagents inclu
   const call = (tool_name: string, tool_input: Record<string, string>, agent_type?: string) => checkFocus({ tool_name, tool_input, session_id: 's1', agent_type }, home);
   assert.equal(call('Read', { file_path: join(home, 'orgs', 'globex', 'rules', 'seed.md') }, 'lens').ok, false);
   assert.equal(call('Read', { file_path: join(home, 'cache', 'globex', 'billing-engine', 'a.ts') }).ok, false);
-  assert.equal(call('Bash', { command: 'gh api repos/globex/payments-hub/pulls/4' }, 'gatherer').ok, false);
+  assert.equal(call('Bash', { command: 'gh api repos/globex/payments-hub/pulls/4' }, 'lens').ok, false);
   assert.equal(call('Bash', { command: '/usr/bin/grep -rn x /tmp/globex/' }, 'lens').ok, false);
   assert.equal(call('Read', { file_path: join(home, 'orgs', 'acme', 'rules', 'seed.md') }, 'lens').ok, true);
   assert.equal(call('Bash', { command: 'gh api repos/acme/site/pulls/1' }).ok, true);

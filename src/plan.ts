@@ -34,7 +34,7 @@ export const MAX_REVIEW_LINES = 20_000;
 const TRIGGERS: { name: string; segments: RegExp; lenses: string[]; weight: number }[] = [
   { name: 'database or migrations', segments: /^(migrations?|seeders?|db|sql|schema|drizzle|prisma)$/, lenses: ['specs-and-safety', 'security'], weight: 25 },
   { name: 'auth, tenancy or money', segments: /^(auth|authn|authz|session|sessions|tenant|tenants|tenancy|payments?|billing|money|stripe|wallet|rbac|permissions?)$/, lenses: ['security', 'specs-and-safety'], weight: 25 },
-  { name: 'infrastructure or CI', segments: /^(infra|pulumi|terraform|\.github|workflows|policy|iam)$/, lenses: ['org-rules', 'security'], weight: 20 },
+  { name: 'infrastructure or CI', segments: /^(infra|pulumi|terraform|\.github|policy|iam)$/, lenses: ['org-rules', 'security'], weight: 20 },
   { name: 'public contracts', segments: /^(contracts?|openapi|api|routes|events|webhooks?|proto|graphql)$/, lenses: ['contracts', 'specs-and-safety'], weight: 15 },
   { name: 'runtime start-up', segments: /^(instrument|telemetry|tracing|otel|sentry|bootstrap|main|server|worker|workers|queue|queues)(\.[a-z]+)?$/, lenses: ['specs-and-safety', 'correctness'], weight: 10 },
   { name: 'docs and decisions', segments: /^(docs|decisions|adr|runbooks?)$/, lenses: ['docs-and-decisions'], weight: 5 },
@@ -43,6 +43,11 @@ const TRIGGERS: { name: string; segments: RegExp; lenses: string[]; weight: numb
 ];
 
 const isTest = (p: string): boolean => /(^|\/)(tests?|__tests__|spec)\//.test(p) || /\.(test|spec)\.[cm]?[jt]sx?$/.test(p) || /(^|\/)test_[^/]+\.py$/.test(p) || /_test\.(go|py)$/.test(p);
+
+const isProse = (p: string): boolean => /\.(md|mdx|txt)$/i.test(p);
+
+/** A push with fewer changed code lines than this, on a PR reviewed before, gets the core lenses: the full set read the PR already. */
+export const SMALL_INCREMENT = 50;
 
 /** Lenses every review runs, whatever the paths. */
 const ALWAYS = ['correctness', 'tests-and-guards', 'pr-hygiene', 'docs-and-decisions'];
@@ -62,7 +67,7 @@ const words = (path: string): string[] => {
   return [...segments, ...(segments.at(-1) ?? '').split(/[.\-_]/).filter(Boolean)];
 };
 
-export function plan(files: PlanFile[], opts: { stacked: boolean; orgRules: boolean; body?: string; carried?: string[] }): Plan {
+export function plan(files: PlanFile[], opts: { stacked: boolean; orgRules: boolean; body?: string; carried?: string[]; incremental?: boolean }): Plan {
   const drivers = new Set<string>();
   const lenses = new Set(ALWAYS);
   let risk = 0;
@@ -76,7 +81,8 @@ export function plan(files: PlanFile[], opts: { stacked: boolean; orgRules: bool
       if (segments.some((s) => t.segments.test(s))) {
         if (!drivers.has(t.name)) risk += t.weight;
         drivers.add(t.name);
-        for (const l of t.lenses) lenses.add(l);
+        // Prose has no query, grant or secret to check, and a service folder named `api` is not itself a contract.
+        for (const l of t.lenses) if (!(l === 'security' && isProse(f.filename)) && !(l === 'contracts' && !segments.some((s, i) => t.segments.test(s) && !(i === 1 && s === 'api' && /^(services|apps)$/.test(segments[0]!))))) lenses.add(l);
         w += t.weight;
       }
     }
@@ -89,6 +95,7 @@ export function plan(files: PlanFile[], opts: { stacked: boolean; orgRules: bool
   const changed = files.reduce((n, f) => n + f.additions + f.deletions, 0);
   // Size risk counts code lines only: a thousand lines of new tests are not a thousand lines of risk.
   const riskLines = files.filter((f) => !isTest(f.filename)).reduce((n, f) => n + f.additions + f.deletions, 0);
+  const small = !!opts.incremental && riskLines < SMALL_INCREMENT;
   const sizeRisk = Math.min(30, Math.round(riskLines / 50));
   if (sizeRisk >= 10) drivers.add(`${riskLines} changed code lines`);
   risk = Math.min(100, risk + sizeRisk);
@@ -99,6 +106,8 @@ export function plan(files: PlanFile[], opts: { stacked: boolean; orgRules: bool
   }
   if (opts.stacked) lenses.add('stack-consistency');
   if (opts.orgRules) lenses.add('org-rules');
+  // A small push is as deep as its size, not as its paths: they ran the deep lenses on the first review.
+  if (small) risk = Math.min(risk, 14);
   if (risk < 15) {
     // Small, low-risk PRs get the core lenses only.
     for (const l of [...lenses]) {
@@ -115,7 +124,8 @@ export function plan(files: PlanFile[], opts: { stacked: boolean; orgRules: bool
   if (!testingNotes) drivers.add('no testing notes in the PR description');
   const order = [...files].sort((a, b) => (weightOf.get(b.filename) ?? 0) - (weightOf.get(a.filename) ?? 0)).map((f) => f.filename);
   // Thousands of lines of new tests are still reviewable; a vendor sync or generated tree is not.
-  const codeChanged = files.filter((f) => !isTest(f.filename)).reduce((n, f) => n + f.additions + f.deletions, 0);
+  // A deleted file has no line left to read; what it breaks shows in the files that still name it.
+  const codeChanged = files.filter((f) => !isTest(f.filename) && f.status !== 'removed').reduce((n, f) => n + f.additions + f.deletions, 0);
   return {
     risk,
     drivers: [...drivers],
