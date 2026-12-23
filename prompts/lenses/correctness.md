@@ -9,6 +9,9 @@ Runtime and data lifecycle, checked one by one:
 - **Return contracts.** A function that now returns null, undefined, an empty list or a different shape, and a caller that doesn't handle it.
 - **Fallbacks.** A default, catch or `??` that turns a real failure into a plausible wrong value.
 - **Order and time.** Two writes that can interleave; a check, then an act, with a gap between them; a timestamp in the wrong time zone or precision.
+- **What changed while waiting.** After each await, lock, timer or queue, the values read before it may be old: status, expiry, permission, props, a closed screen. They are read again before the write, send or paid call.
+- **Cleanup.** When any later step throws, the connection, process, subscription or "already seen" mark taken before it is released or undone.
+- **Caches.** Every input that changes the result is in the key, and everything that makes it stale clears it.
 - **Idempotency.** A handler, job or webhook that does harm when it runs twice.
 - **Limits.** A list, queue, cache or retry that grows without bound.
 

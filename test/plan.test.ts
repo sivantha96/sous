@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { test } from 'node:test';
-import { codeLinks, hasTestingNotes, MAX_FILES, plan } from '../src/plan.ts';
+import { codeLinks, hasTestingNotes, MAX_FILES, plan, noneSections } from '../src/plan.ts';
 
 const f = (filename: string, additions = 10, deletions = 0) => ({ filename, additions, deletions });
 
@@ -101,4 +102,26 @@ test('depth follows what changed: a small push, prose, a service named api, a wo
   assert.ok(plan([row('db/migrations/0001.sql')], opts).lenses.includes('security'));
   assert.ok(!plan([row('plugins/x/workflows/build.js', 1)], opts).drivers.includes('infrastructure or CI'));
   assert.equal(plan([row('apps/old/big.ts', 0, 50_000, 'removed'), row('a.yaml', 4)], opts).tooLarge, false);
+});
+
+test('a plan gets the two plan lenses, which replace the code lenses when the PR holds only prose', () => {
+  const opts = { stacked: false, orgRules: true };
+  const doc = { filename: 'docs/engineering/plans/release-1/index.md', additions: 400, deletions: 0 };
+  const only = plan([doc], opts).lenses;
+  assert.ok(only.includes('plan-build') && only.includes('plan-behaviour') && !only.includes('correctness') && !only.includes('tests-and-guards'));
+  const mixed = plan([doc, { filename: 'src/a.ts', additions: 5, deletions: 0 }], opts).lenses;
+  assert.ok(mixed.includes('plan-build') && mixed.includes('correctness'));
+  assert.ok(!plan([{ filename: 'docs/guide.md', additions: 5, deletions: 0 }], opts).lenses.includes('plan-build'));
+  assert.ok(plan([{ ...doc, additions: 3 }], { ...opts, incremental: true }).lenses.includes('plan-behaviour'), 'a small push to a plan keeps them');
+});
+
+test('sections the PR text calls none are relayed by label only', () => {
+  assert.deepEqual(noneSections('## Infra\n\nnone\n\nDatabase: none: no index change.\nAudit: added.\n## Flag\n\nleadIntake'), ['Infra', 'Database']);
+  assert.deepEqual(plan([{ filename: 'a.ts', additions: 1, deletions: 0 }], { stacked: false, orgRules: false, body: '## Infra\n\nnone' }).noneSections, ['Infra']);
+});
+
+test('every lens a plan can name has its file', () => {
+  const all = new Set([['docs/plans/a.md', 'services/x/src/routes/auth.ts', 'infra/a.ts', 'package.json', 'apps/a.tsx', 'db/migrations/1.sql']].flatMap((f) => plan(f.map((filename) => ({ filename, additions: 900, deletions: 0 })), { stacked: true, orgRules: true }).lenses));
+  for (const l of [...all, 'missed']) assert.ok(existsSync(new URL(`../prompts/lenses/${l}.md`, import.meta.url)), l);
+  assert.ok(all.size >= 12);
 });
