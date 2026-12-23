@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendLine, orgDir, readJson, writeJson } from './home.ts';
 
@@ -141,6 +141,18 @@ export function readEvents(org: string): LoggedEvent[] {
 export const LOCK_MINUTES = 90;
 /** `run` covers an org's reviews; `learn` its learning round, which outlasts them and must not hold up the next run. */
 export type LockKind = 'run' | 'learn';
+
+/**
+ * Whether a scheduled run's learning round is due: at most one per `everyHours`, since each one costs as much however
+ * few PRs it reads. `since` is where the last one began, so the next covers every review in between; null the first time.
+ */
+export function learnDue(org: string, everyHours: number, now = new Date()): { due: boolean; since: string | null } {
+  const since = readJson<{ at?: string }>(learnedPath(org), {}).at ?? null;
+  return { due: !since || now.getTime() - Date.parse(since) >= everyHours * 3_600_000, since };
+}
+export const recordLearnRound = (org: string, now = new Date()): void => writeJson(learnedPath(org), { at: now.toISOString() });
+const learnedPath = (org: string): string => join(orgDir(org), 'learn-round.json');
+
 const lockPath = (org: string, kind: LockKind = 'run'): string => join(orgDir(org), `${kind}.lock`);
 
 export function takeLock(org: string, session: string, now = new Date(), kind: LockKind = 'run'): { ok: true } | { ok: false; heldBy: string; since: string } {
@@ -189,11 +201,22 @@ export function releasePrLock(org: string, key: string, session: string): boolea
   return true;
 }
 
+/** How many of an org's PR locks `session` holds, `except` one PR's: the reviews it has going. */
+export function prLocksHeld(org: string, session: string, except: string, now = new Date()): number {
+  const dir = join(orgDir(org), 'locks');
+  if (!existsSync(dir)) return 0;
+  return readdirSync(dir).map((f) => join(dir, f)).filter((p) => p !== prLockPath(org, except) && prLockIn(p, now) === session).length;
+}
+
 const live = (held: { session?: string; at?: string } | null, now: Date): held is { session: string; at: string } => !!held?.session && !!held.at && now.getTime() - Date.parse(held.at) < LOCK_MINUTES * 60_000;
 
 /** The session that holds a PR's lock now, or null when it is free or its holder's lock has expired. */
 export function prLockHolder(org: string, key: string, now = new Date()): string | null {
-  const held = readJson<{ session?: string; at?: string } | null>(prLockPath(org, key), null);
+  return prLockIn(prLockPath(org, key), now);
+}
+
+function prLockIn(path: string, now: Date): string | null {
+  const held = readJson<{ session?: string; at?: string } | null>(path, null);
   return live(held, now) ? held.session : null;
 }
 

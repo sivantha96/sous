@@ -144,16 +144,17 @@ test('no-findings stands in for the verifier only when every lens finished with 
 
 test('due stops taking PRs 40 minutes into a run, and never takes one the run already had', () => {
   const c = cli();
-  writeFileSync(join(c.home, 'config.json'), JSON.stringify({ orgs: ['o'], maxReviewsPerRun: 3 }));
+  writeFileSync(join(c.home, 'config.json'), JSON.stringify({ orgs: ['o'], maxReviewsPerRun: 1 }));
   const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
   const late = c.run(['due', '--org', 'o', '--lock', 's1', '--started', ago(41)], {});
   assert.deepEqual([late.code, late.json().take, late.calls.length], [0, [], 0]);
   assert.match(late.json().stop, /^41 minutes into the run/);
-  const pull = (n: number) => ({ [`repos/o/r/pulls/${n}`]: { number: n, title: 't', draft: false, user: { login: 'me', type: 'User' }, head: { sha: HEAD }, base: { ref: 'main' } }, [`repos/o/r/pulls/${n}/files`]: [{ filename: 'a.ts', patch: '+x' }], [`repos/o/r/pulls/${n}/reviews`]: [], [`repos/o/r/pulls/${n}/comments`]: [] });
-  const routes = { user: { login: 'me' }, 'search/issues': [1, 2].map((number) => ({ number, repository_url: 'https://api.github.com/repos/o/r' })), ...pull(1), ...pull(2), [`repos/o/r/commits/${HEAD}`]: { commit: { committer: { date: ago(60) } } } };
+  const pull = (n: number) => ({ [`repos/o/r/pulls/${n}`]: { number: n, title: 't', draft: false, user: { login: 'me', type: 'User' }, head: { sha: HEAD, ref: `b${n}` }, base: { ref: n === 2 ? 'b3' : 'main' } }, [`repos/o/r/pulls/${n}/files`]: [{ filename: 'a.ts', patch: '+x' }], [`repos/o/r/pulls/${n}/reviews`]: [], [`repos/o/r/pulls/${n}/comments`]: [] });
+  const routes = { user: { login: 'me' }, 'search/issues': [1, 2, 3].map((number) => ({ number, repository_url: 'https://api.github.com/repos/o/r' })), ...pull(1), ...pull(2), ...pull(3) };
   const next = c.run(['due', '--org', 'o', '--started', ago(10), '--done', 'O/r#1'], routes);
   assert.equal(next.code, 0, next.err);
-  assert.deepEqual(next.json().take.map((d: { number: number }) => d.number), [2]);
+  assert.deepEqual(next.json().take.map((d: { number: number }) => d.number), [3, 2], 'the whole queue, the stack from the bottom');
+  assert.deepEqual([next.json().parallel, next.json().orgs[0].due], [1, 3]);
   assert.equal(c.run(['due', '--started', 'soon'], routes).code, 1);
 });
 

@@ -7,7 +7,7 @@ export interface Config {
   orgs: string[];
   /** true pauses posting everywhere; a list pauses only those orgs. Paused reviews become pending drafts. */
   paused: boolean | string[];
-  /** Reviews posted per run, across all orgs, so a backlog never lands at once. */
+  /** How many PRs a run reviews at the same time; the next one starts as soon as one is done. */
   maxReviewsPerRun: number;
   /** Italic line that ends every comment and the review body, saying whose AI reviewer wrote it. */
   attribution: string;
@@ -22,8 +22,6 @@ export interface Profile {
   /** The gh account whose token Sous uses for this org (`gh auth token --user <account>`). */
   ghAccount: string;
   postingMode: PostingMode;
-  /** null when the org has no CodeRabbit; the gate is then skipped. */
-  coderabbit: { login: string; checkName: string } | null;
   knowledgeGraph: { mcp: string } | null;
   /** Paths (repo/path) whose base-branch copies hold the org's rules. */
   ruleSources: string[];
@@ -43,7 +41,7 @@ export function loadConfig(): Config {
   if (!c) throw new Error(`no ${configPath()}; run \`sous init\``);
   if (!Array.isArray(c.orgs)) throw new Error('config.json: "orgs" must be a list');
   if (c.attribution !== undefined && !/^\S.*\S$/.test(c.attribution)) throw new Error('config.json: "attribution" must be one line of text');
-  return { orgs: c.orgs, paused: c.paused ?? false, maxReviewsPerRun: c.maxReviewsPerRun ?? 3, attribution: c.attribution ?? 'From the AI reviewer', evalBudgetPerDay: c.evalBudgetPerDay ?? 15, maxCommentsPerReview: c.maxCommentsPerReview ?? 10 };
+  return { orgs: c.orgs, paused: c.paused ?? false, maxReviewsPerRun: c.maxReviewsPerRun ?? 6, attribution: c.attribution ?? 'From the AI reviewer', evalBudgetPerDay: c.evalBudgetPerDay ?? 15, maxCommentsPerReview: c.maxCommentsPerReview ?? 10 };
 }
 
 export function saveConfig(c: Config): void {
@@ -63,7 +61,6 @@ export function loadProfile(org: string): Profile {
     org,
     ghAccount: p.ghAccount!,
     postingMode: p.postingMode,
-    coderabbit: p.coderabbit ?? null,
     knowledgeGraph: p.knowledgeGraph ?? null,
     ruleSources: p.ruleSources ?? [],
     postSuggestions: p.postSuggestions ?? false,

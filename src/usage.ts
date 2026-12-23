@@ -74,13 +74,15 @@ export function subagentLogs(subDir: string): string[] {
   return [subDir, ...runs].flatMap((d) => readdirSync(d).filter((f) => f.endsWith('.jsonl')).map((f) => join(d, f)));
 }
 
-/** Every timestamp in a transcript, in file order, from `since` on. */
+/** Every timestamp in a transcript, in file order, from `since` on. A subagent's first line is an attachment stamped with the parent session's start, so attachments don't count. */
 function stamps(jsonl: string, since?: number): number[] {
   const out: number[] = [];
   for (const line of jsonl.split('\n')) {
     let t: number;
     try {
-      t = Date.parse((JSON.parse(line) as { timestamp?: string }).timestamp ?? '');
+      const d = JSON.parse(line) as { type?: string; timestamp?: string };
+      if (d.type === 'attachment') continue;
+      t = Date.parse(d.timestamp ?? '');
     } catch {
       continue;
     }

@@ -1,5 +1,4 @@
 import type { Profile } from './config.ts';
-import { gate, readCodeRabbit, unansweredBotComment, type GateResult, type InlineComment } from './gate.ts';
 import { get, getAll, type Gh } from './gh.ts';
 import { hasMarker } from './post.ts';
 import { askedByHand, askedEver, prKey, type OrgState } from './state.ts';
@@ -16,7 +15,8 @@ export interface DueItem {
   head: string;
   base: string;
   reason: Reason;
-  gate: GateResult;
+  /** How many open PRs this one is stacked on: a stack is reviewed from the bottom, which merges first. */
+  depth: number;
   /** Replies and reactions on Sous's threads, for the reply judge. Empty when there are none. */
   threads: ThreadSignal[];
   /** `incremental`: the previous head is an ancestor, so `sous checkout --since` reviews only the files whose own patch changed after `since` (a base merge alone changes none). */
@@ -30,17 +30,8 @@ export interface DueItem {
 /** How long a run keeps taking new PRs. Runs start at most once an hour and a review takes up to about 20 minutes. */
 export const RUN_BUDGET_MINUTES = 40;
 
-/**
- * This run's reviews, capped in code. A PR still waiting on CodeRabbit goes after its org's ready PRs,
- * so its wait overlaps their reviews instead of holding them. The cap picks first, so the set never changes.
- */
-export function takeOrder<T extends { org: string; gate: GateResult }>(orgs: { org: string; due: T[] }[], cap: number): T[] {
-  let budget = cap;
-  const take = orgs.flatMap((o) => o.due.filter((d) => d.gate.action !== 'defer')).filter(() => budget-- > 0);
-  const orgAt = new Map(orgs.map((o, i) => [o.org, i]));
-  // Array sort is stable, so each org's ready PRs keep due's order.
-  return take.sort((a, b) => orgAt.get(a.org)! - orgAt.get(b.org)! || Number(a.gate.action === 'wait') - Number(b.gate.action === 'wait'));
-}
+/** Every org's due PRs in one queue, an org at a time, without those the run already had. A run keeps `maxReviewsPerRun` of them going at once. */
+export const takeOrder = <T extends { repo: string; number: number }>(orgs: { due: T[] }[], done: Set<string>): T[] => orgs.flatMap((o) => o.due.filter((d) => !done.has(prKey(d.repo, d.number).toLowerCase())));
 
 /**
  * A content id for a PR's change, independent of commits and line numbers: the same patch rebased
@@ -120,9 +111,16 @@ export async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) =>
 }
 
 const RANK: Record<Reason, number> = { REPLY: 0, REREQUESTED: 1, PUSHED: 1, NEW: 2 };
-/** Replies first (a push that answers Sous's threads too), then pushes, then new PRs: a waiting author is blocked on you. */
+/** Replies first (a push that answers Sous's threads too), then pushes, then new PRs: a waiting author is blocked on you. Then the bottom of each stack, then the oldest PR. */
 const rank = (d: DueItem): number => (d.threads?.length ? 0 : RANK[d.reason]);
-export const byPriority = (a: DueItem, b: DueItem): number => rank(a) - rank(b);
+export const byPriority = (a: DueItem, b: DueItem): number => rank(a) - rank(b) || a.depth - b.depth || a.number - b.number;
+
+/** How many of `prs` sit under a branch: its base is the head of one, whose base is the head of the next. */
+export function stackDepth(prs: Map<string, string>, repo: string, base: string): number {
+  const seen = new Set<string>();
+  for (let ref: string | undefined = base; ref !== undefined && prs.has(`${repo} ${ref}`) && !seen.has(ref); ref = prs.get(`${repo} ${ref}`)) seen.add(ref);
+  return seen.size;
+}
 
 interface SearchItem {
   number: number;
@@ -133,12 +131,12 @@ interface Pull {
   title: string;
   draft: boolean;
   user: { login: string; type: string };
-  head: { sha: string };
+  head: { sha: string; ref: string; repo?: { full_name: string } | null };
   base: { ref: string };
 }
 type Team = { slug: string; organization: { login: string } };
 
-export async function findDue(gh: Gh, profile: Profile, state: OrgState, me: string, runStartedAt: Date): Promise<{ due: DueItem[]; skipped: { pr: string; why: string }[]; rebased: { pr: string; head: string; mergeBase?: string }[] }> {
+export async function findDue(gh: Gh, profile: Profile, state: OrgState, me: string): Promise<{ due: DueItem[]; skipped: { pr: string; why: string }[]; rebased: { pr: string; head: string; mergeBase?: string }[] }> {
   // Teammates' PRs that asked for you or that you reviewed, and your own PRs: Sous reviews those too.
   const queries = [`-author:${me} review-requested:${me}`, `-author:${me} reviewed-by:${me}`, `author:${me}`].map((q) => `is:pr is:open draft:false org:${profile.org} ${q}`);
   const found = new Map<string, SearchItem>();
@@ -150,7 +148,9 @@ export async function findDue(gh: Gh, profile: Profile, state: OrgState, me: str
     }
   }
 
-  const due: DueItem[] = [];
+  const due: Omit<DueItem, 'depth'>[] = [];
+  /** Each open PR's head branch and the base it targets, by `<repo> <head branch>`. */
+  const branches = new Map<string, string>();
   const skipped: { pr: string; why: string }[] = [];
   const rebased: { pr: string; head: string; mergeBase?: string }[] = [];
   let teams: Promise<Team[]> | undefined;
@@ -164,28 +164,30 @@ export async function findDue(gh: Gh, profile: Profile, state: OrgState, me: str
       skipped.push({ pr: prKey(repo, item.number), why: `error: ${(e as Error).message.slice(0, 200)}` });
     }
   });
-  return { due: due.sort(byPriority), skipped, rebased };
+  return { due: due.map((d) => ({ ...d, depth: stackDepth(branches, d.repo, d.base) })).sort(byPriority), skipped, rebased };
 
   async function one(item: SearchItem, repo: string): Promise<void> {
     const pull = await get<Pull>(gh, `repos/${repo}/pulls/${item.number}`);
     const key = prKey(repo, item.number);
+    // A fork's branch can carry the base's name, and no PR here is stacked on it.
+    if (!pull.head.repo || pull.head.repo.full_name === repo) branches.set(`${repo} ${pull.head.ref}`, pull.base.ref);
     if (pull.draft) return;
     if (pull.user.type === 'Bot') return void skipped.push({ pr: key, why: 'bot author' });
     const seen = state.prs[key];
-    let read: Promise<(PrComment & InlineComment)[]> | undefined;
-    const comments = () => (read ??= getAll<PrComment & InlineComment>(gh, `repos/${repo}/pulls/${item.number}/comments?per_page=100`));
+    let read: Promise<(PrComment & { pull_request_review_id?: number | null })[]> | undefined;
+    const comments = () => (read ??= getAll<PrComment & { pull_request_review_id?: number | null }>(gh, `repos/${repo}/pulls/${item.number}/comments?per_page=100`));
     const threads = seen?.commentIds.length ? threadSignals(await comments(), seen, me, pull.user.login === me) : [];
     const pushed = classify(state, repo, item.number, pull.head.sha);
     if (!pushed && seen?.reviewedAt && requested.has(`${item.repository_url}#${item.number}`)) {
       const events = await getAll<TimelineEvent>(gh, `repos/${repo}/issues/${item.number}/timeline?per_page=100`);
       if (rerequestedAfter(events, me, seen.reviewedAt)) {
-        due.push({ org: profile.org, repo, number: item.number, title: pull.title, head: pull.head.sha, base: pull.base.ref, reason: 'REREQUESTED', gate: { action: 'review' }, threads, scope: 'full' });
+        due.push({ org: profile.org, repo, number: item.number, title: pull.title, head: pull.head.sha, base: pull.base.ref, reason: 'REREQUESTED', threads, scope: 'full' });
         return;
       }
     }
     if (!pushed && threads.length === 0) return;
     if (!pushed) {
-      due.push({ org: profile.org, repo, number: item.number, title: pull.title, head: pull.head.sha, base: pull.base.ref, reason: 'REPLY', gate: { action: 'review' }, threads, scope: 'full' });
+      due.push({ org: profile.org, repo, number: item.number, title: pull.title, head: pull.head.sha, base: pull.base.ref, reason: 'REPLY', threads, scope: 'full' });
       return;
     }
     const reason = pushed;
@@ -215,9 +217,6 @@ export async function findDue(gh: Gh, profile: Profile, state: OrgState, me: str
       scope = s;
       bases = { ...(seen.mergeBase ? { seenMergeBase: seen.mergeBase } : {}), ...(base ? { mergeBase: base.merge_base_commit.sha } : {}) };
     }
-    const commit = await get<{ commit: { committer: { date: string } } }>(gh, `repos/${repo}/commits/${pull.head.sha}`);
-    const pushedAt = new Date(commit.commit.committer.date);
-    const signal = await readCodeRabbit(gh, profile, repo, item.number, pull.head.sha, pushedAt);
     due.push({
       org: profile.org,
       repo,
@@ -226,7 +225,6 @@ export async function findDue(gh: Gh, profile: Profile, state: OrgState, me: str
       head: pull.head.sha,
       base: pull.base.ref,
       reason,
-      gate: gate({ enabled: profile.coderabbit !== null, signal, pushedAt, runStartedAt, now: new Date(), unansweredAt: unansweredBotComment(await comments(), pull.head.sha, pull.user.login) }),
       threads,
       scope,
       ...(scope === 'incremental' && seen ? { since: seen.head } : {}),
