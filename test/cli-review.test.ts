@@ -165,3 +165,15 @@ test('a command\'s output reaches a pipe whole, however long it is', () => {
   const r = spawnSync('sh', ['-c', `"${process.execPath}" "${new URL('../bin/sous', import.meta.url).pathname}" candidates "${lens}" | (sleep 1; cat)`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, SOUS_HOME: c.home } });
   assert.equal(r.stdout.trimEnd().split('\n').length, 4000);
 });
+
+test('memory --paths matches only the files a capped review reads', () => {
+  const c = cli();
+  mkdirSync(join(c.orgDir, 'rules'));
+  writeFileSync(join(c.orgDir, 'rules', 'seed.md'), '- [scope: src/**] Read rule.\n- [scope: docs/**] Capped rule.\n');
+  const paths = join(c.home, 'reviewed.json');
+  writeFileSync(paths, JSON.stringify(['src/a.ts']));
+  const routes = { 'repos/o/r/pulls/1/files': [{ filename: 'src/a.ts', patch: '+x' }, { filename: 'docs/b.md', patch: '+y' }] };
+  const at = (...more: string[]) => c.run(['memory', 'o', 'o/r', '1', ...more], routes).json().map((h: { at: string }) => h.at);
+  assert.deepEqual(at(), ['rules/seed.md:1', 'rules/seed.md:2']);
+  assert.deepEqual(at('--paths', paths), ['rules/seed.md:1']);
+});
