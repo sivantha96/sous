@@ -9,7 +9,7 @@ const OLD = 'a'.repeat(40);
 const BOT = 'sous-o[bot]';
 const policy = { approve: true, protected: ['.github/workflows/**', '**/migrations/**', '**/auth/**'] };
 const pass = (login: string, sha = HEAD): Ballot => ({ login, sha, state: 'pass' });
-const tally = (over: Partial<Tally> = {}): Tally => ({ head: HEAD, ballots: [pass('ana'), pass('bo')], author: 'cy', committers: ['cy'], policy, changed: ['src/a.ts'], openThreads: 0, ...over });
+const tally = (over: Partial<Tally> = {}): Tally => ({ head: HEAD, ballots: [pass('ana'), pass('bo')], policy, changed: ['src/a.ts'], openThreads: 0, ...over });
 
 test('approval is decided by code, from every vote', () => {
   assert.equal(decide(tally()).act, 'approve');
@@ -40,14 +40,6 @@ test('a vote on an earlier commit holds approval until that person passes the la
   assert.equal(decide(tally({ ballots: [pass('ana'), { login: 'bo', sha: OLD, state: 'block' }, pass('bo')] })).act, 'approve');
   // Only votes on an earlier commit: the review of the latest is not done.
   assert.equal(decide(tally({ ballots: [pass('ana', OLD)] })).act, 'wait');
-});
-
-test("the PR author's own Sous passing never approves on its own, nor does a committer's", () => {
-  const own = decide(tally({ ballots: [pass('Cy')], author: 'cy' }));
-  assert.equal(own.act, 'dismiss');
-  assert.match(own.why, /opened or committed/);
-  assert.equal(decide(tally({ ballots: [pass('ana')], author: 'cy', committers: ['ana'] })).act, 'dismiss');
-  assert.equal(decide(tally({ ballots: [pass('cy'), pass('ana')], author: 'cy' })).act, 'approve');
 });
 
 test('ballots come from each person\'s latest check; a dead or cancelled one is no vote', () => {
@@ -188,10 +180,9 @@ test('a new block takes back a standing approval', async () => {
   assert.equal(approvals(f), 0);
 });
 
-test("the PR author's own Sous passing lifts nothing it may not and approves nothing", async () => {
-  const f = fakeGitHub({ author: 'cy' });
+test("the PR author's own Sous passing approves", async () => {
+  const f = fakeGitHub();
   f.vote('cy', 'success');
-  const o = await f.settle();
-  assert.equal(o.act, 'dismiss');
-  assert.equal(approvals(f), 0);
+  assert.equal((await f.settle()).act, 'approve');
+  assert.equal(approvals(f), 1);
 });

@@ -23,8 +23,6 @@ export interface Policy {
 export interface Tally {
   head: string;
   ballots: Ballot[];
-  author: string;
-  committers: string[];
   policy: Policy | null;
   changed: string[];
   /** Unresolved Sous threads on the PR, outdated ones included. */
@@ -55,8 +53,6 @@ export function decide(t: Tally): Outcome {
   if (!t.policy?.approve) return no(`${POLICY_PATH} on the base branch does not allow approvals`);
   if (onHead.some((b) => b.state === 'held')) return no('an open question holds a finding');
   if (t.openThreads) return no(`${t.openThreads} Sous ${t.openThreads === 1 ? 'thread is' : 'threads are'} unresolved`);
-  const own = new Set([t.author, ...t.committers].map((l) => l.toLowerCase()));
-  if (!onHead.some((b) => !own.has(b.login.toLowerCase()))) return no('every pass is from someone who opened or committed to the PR');
   const globs = [POLICY_PATH, ...t.policy.protected];
   const hit = t.changed.find((p) => globs.some((g) => matchesGlob(p, g)));
   if (hit) return no(`a protected path changed: ${hit}`);
@@ -128,11 +124,11 @@ interface Review {
  * together the later reader sees both votes.
  */
 export async function settle(read: Gh, bot: { gh: Gh; login: string }, appId: number, repo: string, n: number, now = Date.now()): Promise<Outcome> {
-  const pull = await get<{ state: string; user: { login: string }; head: { sha: string }; base: { ref: string } }>(read, `repos/${repo}/pulls/${n}`);
+  const pull = await get<{ state: string; head: { sha: string }; base: { ref: string } }>(read, `repos/${repo}/pulls/${n}`);
   if (pull.state !== 'open') return { act: 'wait', why: 'the PR is not open' };
   const head = pull.head.sha;
   const [commits, reviews, files, comments, threads, policy] = await Promise.all([
-    getAll<{ sha: string; author: { login: string } | null; committer: { login: string } | null }>(read, `repos/${repo}/pulls/${n}/commits?per_page=100`),
+    getAll<{ sha: string }>(read, `repos/${repo}/pulls/${n}/commits?per_page=100`),
     getAll<Review>(read, `repos/${repo}/pulls/${n}/reviews?per_page=100`),
     getAll<{ filename: string; previous_filename?: string }>(read, `repos/${repo}/pulls/${n}/files?per_page=100`),
     getAll<{ id: number; body: string }>(read, `repos/${repo}/pulls/${n}/comments?per_page=100`),
@@ -147,8 +143,6 @@ export async function settle(read: Gh, bot: { gh: Gh; login: string }, appId: nu
   const outcome = decide({
     head,
     ballots: ballotsOf(runs, now),
-    author: pull.user.login,
-    committers: commits.flatMap((c) => [c.author?.login, c.committer?.login].filter((l): l is string => !!l)),
     policy,
     changed: files.flatMap((f) => [f.filename, ...(f.previous_filename ? [f.previous_filename] : [])]),
     openThreads: threads.filter((t) => !t.isResolved && t.firstCommentId !== undefined && sous.has(t.firstCommentId)).length,
