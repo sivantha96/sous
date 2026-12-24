@@ -20,9 +20,22 @@ Only the engine lives here. Everything Sous learns lives in `~/.sous` on your ma
 4. Run Claude Code in this folder and try `/review <PR link>`.
 5. For each org, create a Claude Code desktop scheduled task with this folder as its working directory, the prompt `/run <org>`, and an hourly schedule. Never run it more often than once an hour: a run keeps taking the next due PRs until none is left or 40 minutes have passed.
 
+## One shared bot per org
+
+Without an App, Sous posts from your own GitHub account. With one, reviews, replies and checks come from the org's bot, and everyone in the org shares it, each running their own Sous with their own Claude login, voice and memory. Your account still finds and reads the PRs, and resolves threads.
+
+1. An org owner runs `./bin/sous app create <org>` once, presses Create on GitHub, installs the App on the repos it should review, then runs the `sous app join` line it prints.
+2. For each teammate, the owner generates one more private key on the App's settings page. The teammate runs `./bin/sous app join <org> --id <app id> --key <file.pem>`, then deletes the file. When someone leaves, delete their key.
+
+The key is kept in the macOS Keychain. The guard refuses every agent the commands that read it, and `sous` trades it for a token that reaches one repo for an hour.
+
+- **Checks.** Each person's Sous has its own check, `Sous (<gh account>)`: in progress while it reviews, then failed (a critical or high finding is open), neutral (comments only) or passed. A review that stops early is cancelled, by the next run at the latest.
+- **Several at once.** Two people's Sous may review one PR at the same time. Each comment ends with whose Sous wrote it, each Sous dismisses only its own reviews, and a point one already posted is not posted again.
+- **Drafts.** A paused org, or one in draft mode, still gets pending reviews under your account, and no check.
+
 ## Schedules and hand reviews
 
-- **One schedule per org.** `/run <org>` reviews only that org's PRs: those that request your review and your own open PRs (as a comment, since GitHub refuses "request changes" on your own PR), so each org gets its own task and interval. `/run` with no org covers every org in one task.
+- **One schedule per org.** `/run <org>` reviews only that org's PRs: those that request your review and your own open PRs (as a comment when Sous posts as you, since GitHub refuses "request changes" on your own PR), so each org gets its own task and interval. `/run` with no org covers every org in one task.
 - **No overlap.** `/run` takes a lock on each org it covers (`sous due --lock`), so a run that is still reviewing when the next one starts keeps that org; the next run skips it. The lock is released before the learning round, which has its own. A run that dies leaves the lock, which expires after 90 minutes.
 - **Pace.** `maxReviewsPerRun` (default 6) is how many PRs a run reviews at the same time. The next one starts as soon as one is done, up to 40 minutes into the run; `sous pr-lock --started` refuses a claim past either limit. Nothing holds a PR back: not CodeRabbit, not CI, not a recent push. Stacks are reviewed from the bottom, which merges first.
 - **Learning.** A scheduled run's learning round runs at most every 3 hours and covers every run since the last one.
@@ -34,6 +47,7 @@ Only the engine lives here. Everything Sous learns lives in `~/.sous` on your ma
 | Command | Does |
 |---|---|
 | `sous due` | Finds PRs due in every org (or one with `--org`), and lists them in the order to review: replies, pushes, then new PRs, each stack from the bottom. No model tokens. A PR is due when it is new, was pushed, has replies on Sous's threads, or was re-requested by someone else after Sous's last review with no push (`REREQUESTED`). An org whose gh account can't sign in is listed as `blocked`; a PR that errors is listed as skipped, and the rest still run. With `--lock <session>`, an org another run holds is listed as `locked` |
+| `sous app` | `create` registers the org's shared GitHub App; `join` stores your key for it in the Keychain and checks the installation. A person runs both |
 | `sous ask` | Records a hand review, so `sous post` may post on a PR that never asked for you. Main session only |
 | `sous unlock` | Releases the run lock `sous due --lock` took, when the given session holds it; `--learn` releases the learning round's lock |
 | `sous learn-lock` | Claims an org's learning round, which runs after the run lock is free so it never holds up the next run. `--every <hours>` refuses it when the last one began less than that long ago |
@@ -91,11 +105,11 @@ Only the engine lives here. Everything Sous learns lives in `~/.sous` on your ma
 - Requests changes for any critical or major finding; minors and nits only comment.
 - Every comment opens with its severity: **[CRITICAL]**, **[HIGH]** (major), **[MEDIUM]** (minor) or **[MINOR]** (nit, suggestion). `sous post` adds the label; the writer never does.
 - Paused orgs and orgs in draft mode get pending reviews.
-- Dismisses only its own reviews: posted by your account, carrying the Sous marker, and recorded in state.
+- Dismisses only its own reviews: posted by your account or the org's bot, carrying the Sous marker, and recorded in state.
 - Text that fails the voice lint is never posted.
 - Memory bullets under `candidates/`, or marked `(trust: teammate)`, rank below the lead's rules and never override one. A teammate's candidate becomes a rule only after Sivantha says yes in `questions.md`.
 - Every comment, reply and dismissal passes `src/outbound.ts` first. Any of these is refused: a name from another watched org, the canary line `sous` keeps at the top of every memory file, a link outside `github.com/<org>/` and the profile's `linkHosts`, or a link with a query string.
-- `sous post` posts only to an open PR in a watched org that asks for your review (by name, or through a team you are in), that you asked Sous to review by hand, or that Sous reviewed before. It posts at most `maxCommentsPerReview` comments (default 10).
+- `sous post` posts only to an open PR in a watched org that asks for your review (by name, or through a team you are in), that you asked Sous to review by hand, or that Sous reviewed before.
 - `.claude/settings.json` blocks agents from writing to GitHub except through `sous`.
 
 `pnpm check` runs the typecheck and tests.
@@ -148,6 +162,6 @@ A subagent that reads text a stranger wrote, holds private data and can send som
 | lens, verifier | PR code, title and body, comments | org memory | no | |
 | signal-collector | replies and reactions | state | no | |
 | match-judge | past review comments | eval cases | no | |
-| writer | only through findings | voice and examples | `sous post` | voice lint, evidence quotes, `outbound.ts`, a fixed recipient, a comment cap |
+| writer | only through findings | voice and examples | `sous post` | voice lint, evidence quotes, `outbound.ts`, a fixed recipient |
 | reply-judge | teammate replies | org memory | `sous reply`, `resolve` | voice lint, `outbound.ts`, only its own threads |
 | reflector | through events and questions | all memory | no: engine fixes wait in `engine-fixes.md` for `/learn` | the protected guard files; writes only under `~/.sous` |

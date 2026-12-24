@@ -156,7 +156,7 @@ test('headcheck carries on when only a merge of the base moved the head and the 
 
 /** A draft with one finding on a.ts and one on x.md, both true at the reviewed head, and the routes a post needs. */
 function moving(c: ReturnType<typeof cli>, repo: ReturnType<typeof prRepo>, now: string) {
-  writeFileSync(join(c.home, 'config.json'), JSON.stringify({ orgs: ['o'], maxCommentsPerReview: 10, attribution: 'From the AI reviewer' }));
+  writeFileSync(join(c.home, 'config.json'), JSON.stringify({ orgs: ['o'], attribution: 'From the AI reviewer' }));
   writeFileSync(join(c.orgDir, 'state.json'), JSON.stringify({ prs: { 'o/r#1': { head: 'c'.repeat(40) } } }));
   const finding = (id: string, path: string, line: number, quote: string, body: string) => ({ id, severity: 'minor', path, line, quote, body, evidence: [{ path, line, quote }], counterEvidence: [{ path: 'c.ts', line: 1, quote: 'c1' }] });
   const draft = join(c.home, 'draft.json');
