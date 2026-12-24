@@ -1,9 +1,11 @@
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { botFor } from './app.ts';
+import { botFor, type Bot } from './app.ts';
+import { HELD_TITLE, settle } from './approvals.ts';
 import { isPaused, loadConfig, type Profile } from './config.ts';
-import { getAll, send, type Gh } from './gh.ts';
+import { getAll, ghFor, send, type Gh } from './gh.ts';
 import { orgDir, readJson, writeJson } from './home.ts';
+import { namesPr, openQuestions } from './post.ts';
 import { LOCK_MINUTES, logEvent, prKey, prLockHolder } from './state.ts';
 
 /** This person's check on one PR. The check is also their vote, so a teammate's Sous has a check of its own. */
@@ -17,6 +19,8 @@ interface CheckRecord {
   comments?: number;
   /** Found a blocker a teammate's Sous had posted. This person's own blocks are read from the PR, so a dismissed one stops counting. */
   teammateBlock?: boolean;
+  /** An open question names the PR, so this pass does not let the bot approve. */
+  held?: boolean;
 }
 
 export interface Vote {
@@ -40,25 +44,35 @@ const read = (org: string, repo: string, n: number): CheckRecord | null => readJ
 const write = (org: string, r: Omit<CheckRecord, 'at'>): void => writeJson(recordPath(org, r.repo, r.number), { ...r, at: new Date().toISOString() });
 
 /** A check only reports on a review: when one fails, the review goes on and the learning round sees why. */
-async function quietly(profile: Profile, repo: string, n: number, fn: (bot: Gh) => Promise<void>): Promise<void> {
+async function quietly(profile: Profile, repo: string, n: number, fn: (bot: Gh) => Promise<void>, vote = false): Promise<void> {
   if (!profile.app) return;
   try {
     if (!postsAsBot(profile)) return;
-    await fn((await botFor(profile, repo))!.gh);
+    const bot = (await botFor(profile, repo))!;
+    await fn(bot.gh);
+    if (vote) await tally(profile, bot, repo, n);
   } catch (e) {
     logEvent(profile.org, 'check-failed', { pr: prKey(repo, n), error: (e as Error).message.slice(0, 300) });
   }
 }
 
-const running = (title: string) => ({ status: 'in_progress', output: { title, summary: 'Sous is reviewing this commit.' } });
-const completed = (conclusion: string, title: string, summary: string) => ({ status: 'completed', conclusion, output: { title, summary } });
+/** This person's vote is on GitHub: now read everyone's and set the bot's review to match. */
+async function tally(profile: Profile, bot: Bot, repo: string, n: number): Promise<void> {
+  const outcome = await settle(await ghFor(profile.ghAccount), bot, profile.app!.id, repo, n);
+  logEvent(profile.org, 'tally', { pr: prKey(repo, n), ...outcome });
+}
+
+// external_id carries the time of every write, so a teammate's Sous can tell a live review from a dead one.
+const running = (title: string) => ({ status: 'in_progress', external_id: new Date().toISOString(), output: { title, summary: 'Sous is reviewing this commit.' } });
+const completed = (conclusion: string, title: string, summary: string) => ({ status: 'completed', conclusion, external_id: new Date().toISOString(), output: { title, summary } });
 const update = (bot: Gh, r: CheckRecord, body: object): Promise<unknown> => send(bot, 'PATCH', `repos/${r.repo}/check-runs/${r.id}`, body);
 const cancelled = completed('cancelled', 'Review did not finish', 'Sous reviews this commit again on its next run.');
 
 /** What the check says once a review is done. Fixed words only: no model text reaches it. */
-export function verdict(comments: number, blocked: boolean): ReturnType<typeof completed> {
+export function verdict(comments: number, blocked: boolean, held = false): ReturnType<typeof completed> {
   const count = `${comments} ${comments === 1 ? 'comment' : 'comments'}`;
   if (blocked) return completed('failure', 'Changes requested', `A critical or high finding is open. This review posted ${count}.`);
+  if (held) return completed('neutral', HELD_TITLE, `An open question holds a finding on this PR. This review posted ${count}.`);
   if (comments) return completed('neutral', count, 'Nothing here blocks the merge.');
   return completed('success', 'No new findings', 'Sous read this commit and has nothing to add.');
 }
@@ -74,7 +88,7 @@ export const startCheck = (profile: Profile, repo: string, n: number, head: stri
     if (old && !old.done) await update(bot, old, cancelled);
     const { id } = await send<{ id: number }>(bot, 'POST', `repos/${repo}/check-runs`, { name: checkName(profile), head_sha: head, ...running('Reading the change') });
     write(profile.org, { id, repo, number: n, head });
-  });
+  }, true);
 
 const STAGES: [RegExp, string][] = [
   [/verif|decision/i, 'Checking the findings'],
@@ -98,12 +112,19 @@ async function standing(gh: Gh, repo: string, n: number, own: number[]): Promise
   return reviews.some((r) => own.includes(r.id) && r.state === 'CHANGES_REQUESTED');
 }
 
+/** Whether an open question in this person's questions.md names the PR. */
+function held(org: string, repo: string, n: number): boolean {
+  const file = join(orgDir(org), 'questions.md');
+  return existsSync(file) && openQuestions(readFileSync(file, 'utf8')).some((q) => namesPr(repo, n).test(q.where));
+}
+
 /** Ends the check with this person's vote. `own` is every review their Sous posted on the PR: an old block that still stands counts. */
 export const finishCheck = (profile: Profile, repo: string, n: number, head: string, own: number[], vote: Vote): Promise<void> =>
   quietly(profile, repo, n, async (bot) => {
     const old = read(profile.org, repo, n);
+    const hold = held(profile.org, repo, n);
     const body = {
-      ...verdict(vote.comments, vote.severe || (await standing(bot, repo, n, own))),
+      ...verdict(vote.comments, vote.severe || (await standing(bot, repo, n, own)), hold),
       details_url: `https://github.com/${repo}/pull/${n}${vote.reviewId ? `#pullrequestreview-${vote.reviewId}` : ''}`,
     };
     let id: number;
@@ -111,16 +132,16 @@ export const finishCheck = (profile: Profile, repo: string, n: number, head: str
       id = old.id;
       await update(bot, old, body);
     } else id = (await send<{ id: number }>(bot, 'POST', `repos/${repo}/check-runs`, { name: checkName(profile), head_sha: head, ...body })).id;
-    write(profile.org, { id, repo, number: n, head, done: true, comments: vote.comments, teammateBlock: vote.teammateBlock });
-  });
+    write(profile.org, { id, repo, number: n, head, done: true, comments: vote.comments, teammateBlock: vote.teammateBlock, held: hold });
+  }, true);
 
 /** After a block is dismissed: the same vote, without it. */
 export const refreshCheck = (profile: Profile, repo: string, n: number, own: number[]): Promise<void> => {
   const r = read(profile.org, repo, n);
   if (!r?.done) return Promise.resolve();
   return quietly(profile, repo, n, async (bot) => {
-    await update(bot, r, verdict(r.comments ?? 0, !!r.teammateBlock || (await standing(bot, repo, n, own))));
-  });
+    await update(bot, r, verdict(r.comments ?? 0, !!r.teammateBlock || (await standing(bot, repo, n, own)), held(profile.org, repo, n)));
+  }, true);
 };
 
 /** Ends a check whose review stopped before it voted. */

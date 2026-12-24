@@ -3,7 +3,7 @@ import { cleanForPublishing } from './published.ts';
 import { get, send, type Gh } from './gh.ts';
 import { labelled, lintFinding, lintText, type Finding } from './voice-lint.ts';
 
-/** APPROVE is deliberately not in this type: Sous never approves. */
+/** APPROVE is deliberately not in this type: a draft never approves. Only `settle` in approvals.ts does, from the votes. */
 export type ReviewEvent = 'COMMENT' | 'REQUEST_CHANGES';
 
 /** What the writer subagent hands to `sous post`. */
@@ -20,8 +20,6 @@ export interface Draft {
   filesTotal?: number;
   /** The changed files a partial review did not read (the plan's `capped`). */
   filesNotRead?: string[];
-  /** Comments the per-review limit left out. */
-  commentsCut?: number;
   /** Set by `sous post` when the PR moved during the review: the body names the head that was read. */
   moved?: boolean;
 }
@@ -30,7 +28,7 @@ export interface Draft {
  * The review body, one line each: what a partial review did not read, and the points about the PR
  * itself, which have no diff line to sit on. Empty for a full review with no such point.
  */
-export function bodyLines(d: Pick<Draft, 'bodyPoints' | 'filesRead' | 'filesTotal' | 'filesNotRead' | 'commentsCut'> & Partial<Pick<Draft, 'moved' | 'head'>>): string[] {
+export function bodyLines(d: Pick<Draft, 'bodyPoints' | 'filesRead' | 'filesTotal' | 'filesNotRead'> & Partial<Pick<Draft, 'moved' | 'head'>>): string[] {
   const lines: string[] = [];
   const partial = d.filesRead !== undefined && d.filesTotal !== undefined && d.filesRead < d.filesTotal;
   if (partial) {
@@ -39,7 +37,6 @@ export function bodyLines(d: Pick<Draft, 'bodyPoints' | 'filesRead' | 'filesTota
     lines.push(`Sous read ${d.filesRead} of ${d.filesTotal} changed files; the rest were not reviewed${named ? `: ${named}${more > 0 ? ` and ${more} more` : ''}` : ''}.`);
   }
   if (d.moved && d.head) lines.push(`This review read ${d.head.slice(0, 12)}. Commits pushed after it are reviewed next.`);
-  if (d.commentsCut) lines.push(`${d.commentsCut} more ${d.commentsCut === 1 ? 'comment was' : 'comments were'} left out by the limit per review.`);
   for (const p of d.bodyPoints ?? []) if (p.trim()) lines.push(p.trim().replace(/\s*\n\s*/g, ' '));
   return lines.length > 1 ? lines.map((l) => `- ${l}`) : lines;
 }
@@ -95,8 +92,11 @@ const names = (s: string): Set<string> => new Set([...s.matchAll(/`([^`\n]+)`/g)
  * finding's evidence, and the two share a name when both name something. So a nearby finding on another subject
  * posts, and moving the anchor does not get past the question.
  */
+/** Matches `repo#n` in a question's **Where:** line. */
+export const namesPr = (repo: string, n: number): RegExp => new RegExp(`(^|[^\\w-])${escape(repo.split('/')[1] ?? repo)}#${n}(?!\\d)`, 'i');
+
 export function heldBy(questions: OpenQuestion[], repo: string, n: number, f: { path: string; line: number; evidence?: { path: string; line: number }[]; text?: string }): OpenQuestion | undefined {
-  const pr = new RegExp(`(^|[^\\w-])${escape(repo.split('/')[1] ?? repo)}#${n}(?!\\d)`, 'i');
+  const pr = namesPr(repo, n);
   const cites = (text: string, spots: { path: string; line: number }[]) => spots.some((s) => [...text.matchAll(new RegExp(`${escape(s.path)}:(\\d+)(?:-(\\d+))?`, 'g'))].some((m) => s.line >= Number(m[1]) - 3 && s.line <= Number(m[2] ?? m[1]) + 3));
   const about = names(f.text ?? '');
   const sameSubject = (q: OpenQuestion) => {
@@ -160,7 +160,7 @@ interface ReviewComment {
 }
 
 export async function postReview(gh: Gh, d: Draft, payload: ReviewPayload): Promise<{ reviewId: number; commentIds: number[] }> {
-  if ((payload as { event?: string }).event === 'APPROVE') throw new Error('Sous never approves');
+  if ((payload as { event?: string }).event === 'APPROVE') throw new Error('a draft never approves; only the votes do (approvals.ts)');
   const url = `repos/${d.repo}/pulls/${d.number}/reviews`;
   // If GitHub ever requires a body for this event, fall back to the attribution line alone.
   const review = await send<PostedReview>(gh, 'POST', url, payload).catch((e: Error) => {

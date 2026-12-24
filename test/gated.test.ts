@@ -61,7 +61,6 @@ test('the review body says what a partial review did not read and lists the poin
   assert.deepEqual(partial.body.split('\n').slice(0, 2), ['- Sous read 40 of 347 changed files; the rest were not reviewed.', '- The title says "fix" but the change adds a feature.']);
   assert.match(partial.body, /_From Sam's AI reviewer_\n\n<!-- sous:aaaaaaaaaaaa -->$/);
   assert.equal(partial.comments.length, 1);
-  assert.deepEqual(bodyLines({ filesRead: 40, filesTotal: 347, commentsCut: 3 }), ['- Sous read 40 of 347 changed files; the rest were not reviewed.', '- 3 more comments were left out by the limit per review.']);
   assert.deepEqual(bodyLines({ filesRead: 1, filesTotal: 13, filesNotRead: Array.from({ length: 12 }, (_, i) => `f${i}.ts`) }), ['Sous read 1 of 13 changed files; the rest were not reviewed: `f0.ts`, `f1.ts`, `f2.ts`, `f3.ts`, `f4.ts`, `f5.ts`, `f6.ts`, `f7.ts`, `f8.ts`, `f9.ts` and 2 more.']);
   assert.deepEqual(bodyLines({ moved: true, head: 'a'.repeat(40) }), ['This review read aaaaaaaaaaaa. Commits pushed after it are reviewed next.']);
   assert.deepEqual(bodyLines({ bodyPoints: ['how was this tested?\nA line on the steps would help.'] }), ['how was this tested? A line on the steps would help.']);

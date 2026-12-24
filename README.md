@@ -29,7 +29,14 @@ Without an App, Sous posts from your own GitHub account. With one, reviews, repl
 
 The key is kept in the macOS Keychain. The guard refuses every agent the commands that read it, and `sous` trades it for a token that reaches one repo for an hour.
 
-- **Checks.** Each person's Sous has its own check, `Sous (<gh account>)`: in progress while it reviews, then failed (a critical or high finding is open), neutral (comments only) or passed. A review that stops early is cancelled, by the next run at the latest.
+- **Checks.** Each person's Sous has its own check, `Sous (<gh account>)`: in progress while it reviews, then failed (a critical or high finding is open), neutral (comments only, or held for an open question) or passed. A review that stops early is cancelled, by the next run at the latest.
+- **Approvals.** Each person's check is their vote, and code combines the votes into the bot's one review. Any failed check requests changes at once. While a check runs, nothing is approved; one with no news for 90 minutes counts as no vote. Once every Sous has passed the latest commit, the bot dismisses each of its blocks and approves only when all of these hold: everyone whose Sous voted on an earlier commit has passed the latest one; at least one pass is from someone who neither opened nor committed to the PR; no Sous thread is unresolved and no question holds a finding; no protected path changed; and `.github/sous.json` on the base branch allows it. Otherwise it lifts the blocks and does not approve. Each Sous writes its own vote before it reads the others, so two finishing together cannot both miss the approval. Green CI is not required.
+
+  ```json
+  { "approve": true, "protected": [".github/workflows/**", "**/migrations/**", "**/auth/**"] }
+  ```
+
+  No file means no approvals. `.github/sous.json` itself is always protected.
 - **Several at once.** Two people's Sous may review one PR at the same time. Each comment ends with whose Sous wrote it, each Sous dismisses only its own reviews, and a point one already posted is not posted again.
 - **Drafts.** A paused org, or one in draft mode, still gets pending reviews under your account, and no check.
 
@@ -62,7 +69,7 @@ The key is kept in the macOS Keychain. The guard refuses every agent the command
 | `sous memory` | Memory bullets for a PR, by scope and by the names the diff touches, ranked; `sous memory hits <org>` shows when each bullet last drove a posted finding |
 | `sous facts` | Checks cited facts against the repo: stale (file changed since the pinned commit) or gone; `--pin` records commits, `--retire` removes facts whose files are gone |
 | `sous links` | Freezes code the PR body and linked issues point to, pinned to a commit; never copies private code into a public repo review |
-| `sous post` | The only way a review leaves the machine. Adopts an earlier post on the same head; checks every anchor, evidence and counter-evidence quote against the real files (moving a miscounted line within 3, completing a shortened path); drops points Sous already made; allows one `--repair` limited to line, side, path and quote; posts inline comments only, on added or removed lines, with the attribution and marker; COMMENT or REQUEST_CHANGES, never APPROVE; gives back your review request |
+| `sous post` | The only way a review leaves the machine. Adopts an earlier post on the same head; checks every anchor, evidence and counter-evidence quote against the real files (moving a miscounted line within 3, completing a shortened path); drops points Sous already made; allows one `--repair` limited to line, side, path and quote; posts inline comments only, on added or removed lines, with the attribution and marker; COMMENT or REQUEST_CHANGES, never APPROVE (only the vote count approves); gives back your review request |
 | `sous decisions` | Fails unless every lens candidate id has exactly one verifier decision and every kept finding has counter-evidence |
 | `sous no-findings` | Stands in for the verifier when no lens raised anything: checks that every planned lens finished and no earlier finding is open, then writes the result `sous mark` needs. No model tokens |
 | `sous mark` | Records a head reviewed with nothing to post; needs the verifier result (`--verified`) |
@@ -101,7 +108,7 @@ The key is kept in the macOS Keychain. The guard refuses every agent the command
 
 ## Rules this code enforces
 
-- Never approves: `APPROVE` is not a value the review type can hold, and `postReview` refuses it at run time.
+- A review never approves: `APPROVE` is not a value the review type can hold, and `postReview` refuses it at run time. The only approval comes from `settle` in `src/approvals.ts`, decided from every person's check by code, never by the model.
 - Requests changes for any critical or major finding; minors and nits only comment.
 - Every comment opens with its severity: **[CRITICAL]**, **[HIGH]** (major), **[MEDIUM]** (minor) or **[MINOR]** (nit, suggestion). `sous post` adds the label; the writer never does.
 - Paused orgs and orgs in draft mode get pending reviews.
