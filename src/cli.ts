@@ -2,6 +2,8 @@ import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, matchesGlob, resolve, sep } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
+import { botFor, createApp, findApp, keyFromPem, storeKey, type Bot } from './app.ts';
+import { cancelCheck, finishCheck, postsAsBot, refreshCheck, stageCheck, startCheck, sweepChecks } from './checks.ts';
 import { isPaused, loadConfig, loadProfile, saveConfig, saveProfile, type Config, type Profile } from './config.ts';
 import { checkOutbound, ensureCanaries, otherOrgTerms } from './outbound.ts';
 import { prLockHolder, touchLocks } from './state.ts';
@@ -39,7 +41,8 @@ function guardOutbound(org: string, profile: Profile, key: string, texts: string
   let rules: Parameters<typeof checkOutbound>[1];
   try {
     ensureCanaries();
-    rules = { org, otherOrgTerms: otherOrgTerms(org), linkHosts: profile.linkHosts };
+    // Your own login signs the bot's comments; being a member of another org too makes it no secret of that org.
+    rules = { org, otherOrgTerms: otherOrgTerms(org).filter((t) => t.toLowerCase() !== profile.ghAccount.toLowerCase()), linkHosts: profile.linkHosts };
   } catch (e) {
     // A check that cannot run is a failed post the retro must show, not a silent exit 1.
     logEvent(org, 'post-failed', { pr: key, error: (e as Error).message.slice(0, 300) });
@@ -50,6 +53,9 @@ function guardOutbound(org: string, profile: Profile, key: string, texts: string
   logEvent(org, 'outbound-refused', { pr: key, problems });
   throw new LintError(problems);
 }
+/** The line that ends every comment. A shared bot posts for several people, so there it names whose Sous wrote it. */
+const attributionOf = (config: Config, profile: Profile, bot: Bot | null): string => (bot ? `From ${profile.ghAccount}'s Sous` : config.attribution);
+
 /** Downloads a PR's new head and its base into the clone and says what the push changed since the reviewed head. */
 async function moveOf(profile: Profile, repo: string, base: string, reviewed: string, now: string): Promise<HeadMove & { sameDiff: boolean }> {
   const clone = join(sousHome(), 'cache', repo);
@@ -134,7 +140,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
   async init() {
     mkdirSync(meDir(), { recursive: true });
     const path = join(sousHome(), 'config.json');
-    if (!existsSync(path)) saveConfig({ orgs: [], paused: false, maxReviewsPerRun: 6, attribution: 'From the AI reviewer', evalBudgetPerDay: 15, maxCommentsPerReview: 10 });
+    if (!existsSync(path)) saveConfig({ orgs: [], paused: false, maxReviewsPerRun: 6, attribution: 'From the AI reviewer', evalBudgetPerDay: 15 });
     await gitInit(meDir());
     print({ home: sousHome() });
     return 0;
@@ -158,6 +164,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       postSuggestions: existing?.postSuggestions ?? false,
       linkHosts: existing?.linkHosts ?? [],
       skills: existing?.skills ?? [],
+      ...(existing?.app ? { app: existing.app } : {}),
     });
     ensureCanaries();
     await refreshDenylist(org, account);
@@ -167,6 +174,38 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     await gitInit(dir);
     await commitMemory(dir, `org add ${org}`);
     print(loadProfile(org));
+    return 0;
+  },
+
+  /**
+   * The org's shared GitHub App, whose bot posts the reviews and checks. `create` registers it (an org owner, once);
+   * `join` stores your own key for it in the macOS Keychain and checks that the App is installed. A person runs both.
+   */
+  async app(args) {
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { id: { type: 'string' }, key: { type: 'string' } } });
+    const [sub, name] = positionals;
+    const usage = 'usage: sous app create <org> | sous app join <org> --id <app id> [--key <file.pem>]';
+    if (!name || !['create', 'join'].includes(sub ?? '')) throw new Error(usage);
+    const org = watchedOrg(loadConfig().orgs, name);
+    if (!org) throw new Error(`${name} is not a watched org; run \`sous org add ${name}\``);
+    const profile = loadProfile(org);
+    if (sub === 'create') {
+      if (profile.app) throw new Error(`${org} already uses the App ${profile.app.slug}`);
+      const owner = await get<{ type: string }>(await ghFor(profile.ghAccount), `users/${org}`);
+      const made = await createApp(org, owner.type === 'User', (url) => {
+        console.error(`Open ${url} and press Create on GitHub. Waiting...`);
+        execFile('open', [url], () => {});
+      });
+      await storeKey(org, made.key);
+      print({ org, app: made.slug, id: made.id, next: [`install it: https://github.com/apps/${made.slug}/installations/new`, `then run: ./bin/sous app join ${org} --id ${made.id}`] });
+      return 0;
+    }
+    const id = Number(values.id ?? profile.app?.id);
+    if (!Number.isInteger(id) || id <= 0) throw new Error(usage);
+    if (values.key) await storeKey(org, keyFromPem(readFileSync(values.key, 'utf8')));
+    const app = await findApp(org, id);
+    saveProfile({ ...profile, app });
+    print({ org, app, bot: `${app.slug}[bot]`, ...(values.key ? { next: `delete ${values.key}: the key is in your Keychain now` } : {}) });
     return 0;
   },
 
@@ -210,6 +249,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
         out.push({ org, blocked: why, paused: isPaused(config, org), postingMode: profile.postingMode, due: [], skipped: [] });
         continue;
       }
+      if (values.lock) await sweepChecks(profile);
       const { due, skipped, rebased } = await findDue(gh, profile, loadState(org), me);
       for (const s of skipped) logEvent(org, 'skipped', s);
       // A rebase that changes nothing: record the new head, no review needed.
@@ -277,7 +317,10 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const repo = rawRepo && org ? repoArg(org, rawRepo) : rawRepo;
     if (!org || !repo || !n || !session) throw new Error('usage: sous pr-unlock <org> <owner/repo> <number> <session id>');
     const key = prKey(repo, Number(n));
-    print({ pr: key, released: releasePrLock(org, key, session) });
+    const released = releasePrLock(org, key, session);
+    // A review that voted has ended its check already; one that stopped early has not.
+    if (released) await cancelCheck(loadProfile(org), repo, Number(n));
+    print({ pr: key, released });
     return 0;
   },
 
@@ -621,23 +664,29 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const pending = isPaused(config, draft.org) || profile.postingMode === 'draft';
     const gh = await ghFor(profile.ghAccount);
     const me = await whoami(gh);
+    // Only its author sees a pending review, so drafts stay under your account.
+    const bot = pending ? null : await botFor(profile, draft.repo);
+    const poster = bot?.login ?? me;
+    const attribution = attributionOf(config, profile, bot);
     const state = loadState(draft.org);
     const key = keyIn(state, prKey(draft.repo, draft.number));
     const prev = state.prs[key] ?? emptyPr(draft.head);
 
     const reviews = await getAll<{ id: number; user: { login: string } | null; commit_id: string; state?: string }>(gh, `repos/${draft.repo}/pulls/${draft.number}/reviews?per_page=100`);
-    const blocking = reviews.find((r) => r.user?.login === me && r.state === 'PENDING');
-    if (blocking && !pending) throw new Error(`your pending review ${blocking.id} on ${key} blocks posting (GitHub allows one per person); submit or delete it, then run sous post again`);
+    const blocking = reviews.find((r) => r.user?.login === poster && r.state === 'PENDING');
+    if (blocking && !pending) throw new Error(`${bot ? "the bot's" : 'your'} pending review ${blocking.id} on ${key} blocks posting (GitHub allows one per person); submit or delete it, then run sous post again`);
     const pull = await get<{ base: { ref: string }; head: { sha: string }; state: string; user: { login: string } }>(gh, `repos/${draft.repo}/pulls/${draft.number}`);
     // A post whose response was lost already exists, on this head or on the one a push since then gave the PR: adopt it instead of posting twice.
     for (const r of reviews) {
-      if (r.user?.login !== me || (r.commit_id !== draft.head && r.commit_id !== pull.head.sha) || prev.reviewIds.includes(r.id)) continue;
+      if (r.user?.login !== poster || (r.commit_id !== draft.head && r.commit_id !== pull.head.sha) || prev.reviewIds.includes(r.id)) continue;
       // A lost post makes top-level comments only; a Sous reply carries the same marker but is never one.
       const comments = (await get<{ id: number; body: string; in_reply_to_id?: number }[]>(gh, `repos/${draft.repo}/pulls/${draft.number}/reviews/${r.id}/comments?per_page=100`)).filter((c) => !c.in_reply_to_id && !prev.replyIds.includes(c.id));
-      if (!comments.some((c) => c.body.includes(marker(draft.head)))) continue;
+      // A teammate's Sous posts from the same bot on the same head: only the attribution says whose review it is.
+      if (!comments.some((c) => c.body.includes(marker(draft.head)) && (!bot || c.body.includes(`_${attribution}_`)))) continue;
       state.prs[key] = { ...prev, head: draft.head, reviewedAt: new Date().toISOString(), reviewIds: [...prev.reviewIds, r.id], commentIds: [...prev.commentIds, ...comments.map((c) => c.id)] };
       saveState(draft.org, state);
       logEvent(draft.org, 'adopted', { pr: key, head: draft.head, reviewId: r.id, comments: comments.length });
+      await finishCheck(profile, draft.repo, draft.number, draft.head, state.prs[key]!.reviewIds, { comments: comments.length, severe: r.state === 'CHANGES_REQUESTED', reviewId: r.id });
       print({ pr: key, adopted: r.id });
       return 0;
     }
@@ -704,30 +753,31 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       throw new LintError([...problems, 'fix with one `sous post <draft> --repair <corrections.json>`: [{index, target: anchor|evidence|counterEvidence, item?, field: line|side|path|quote, value}]']);
     }
     // Points Sous already made on this PR are not made again.
-    const existing = (await getAll<{ path: string; line: number | null; body: string }>(gh, `repos/${draft.repo}/pulls/${draft.number}/comments?per_page=100`)).filter((c) => hasMarker(c.body));
+    const existing = (await getAll<{ id: number; path: string; line: number | null; body: string }>(gh, `repos/${draft.repo}/pulls/${draft.number}/comments?per_page=100`)).filter((c) => hasMarker(c.body));
     const keep = checked.findings.filter((f, i) => !failing.has(i) && !later.has(i) && !existing.some((e) => isDuplicate(f, e)));
     const dropped = checked.findings.length - later.size - keep.length;
     if (dropped) logEvent(draft.org, 'dropped', { pr: key, failing: [...failing], duplicates: dropped - failing.size });
+    // A blocker a teammate's Sous already posted is not said twice, but it still counts in this vote.
+    const blockers = checked.findings.filter((f, i) => !failing.has(i) && !later.has(i) && (f.severity === 'critical' || f.severity === 'major'));
+    const severe = blockers.length > 0;
+    const teammateBlock = !!bot && blockers.some((f) => existing.some((e) => !prev.commentIds.includes(e.id) && isDuplicate(f, e)));
     const hasBody = !!draft.bodyPoints?.some((p) => p.trim());
     if (keep.length === 0 && failing.size === 0 && !hasBody) {
       // Every point is one Sous already made on this PR, or waits for the next review: the head is reviewed, nothing new to say.
       state.prs[key] = { ...prev, head: draft.head, reviewedAt: new Date().toISOString(), ...(reviewedBase ? { mergeBase: reviewedBase } : {}), patchId: move ? undefined : patchId(live) };
       saveState(draft.org, state);
       logEvent(draft.org, 'reviewed', { pr: key, head: draft.head, event: 'NONE', findings: [], allDuplicates: dropped });
+      await finishCheck(profile, draft.repo, draft.number, draft.head, prev.reviewIds, { comments: 0, severe, teammateBlock });
       print({ pr: key, event: 'NONE', dropped, ...(move ? { leftForNext: later.size } : {}) });
       return 0;
     }
     if (keep.length === 0 && !hasBody) throw new Error('nothing left to post after checks; record the head with sous mark --verified');
-    if (keep.length > config.maxCommentsPerReview) throw new LintError([`${keep.length} comments; at most ${config.maxCommentsPerReview} per review. Keep the most severe and drop the rest`]);
-
-    const room = config.maxCommentsPerReview - keep.length;
-    if (draft.commentsCut && room > 0 && !failing.size && !dropped && !later.size) throw new LintError([`${draft.commentsCut} comments cut for the limit, but ${room} more fit: put back the ${Math.min(room, draft.commentsCut)} most severe and lower commentsCut`]);
 
     let payload;
     try {
       const questionsFile = join(orgDir(draft.org), 'questions.md');
       const questions = existsSync(questionsFile) ? openQuestions(readFileSync(questionsFile, 'utf8')) : [];
-      payload = buildReview({ ...draft, findings: keep, moved: !!move }, { pending, attribution: config.attribution, files, suggestions: profile.postSuggestions, ownPr, questions, commit: at });
+      payload = buildReview({ ...draft, findings: keep, moved: !!move }, { pending, attribution, files, suggestions: profile.postSuggestions, ownPr: ownPr && !bot, questions, commit: at });
     } catch (e) {
       if (e instanceof LintError) logEvent(draft.org, 'lint-refused', { pr: key, problems: e.problems });
       throw e;
@@ -737,7 +787,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const wasRequested = (await requested()).includes(me);
     let posted;
     try {
-      posted = await postReview(gh, { ...draft, findings: keep }, payload);
+      posted = await postReview(bot?.gh ?? gh, { ...draft, findings: keep }, payload);
     } catch (e) {
       // A refused post is a problem the retro must show, or the next run spends a whole review to hit it again.
       logEvent(draft.org, 'post-failed', { pr: key, head: draft.head, error: (e as Error).message.slice(0, 300) });
@@ -751,6 +801,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     state.prs[key] = { ...prev, head: draft.head, reviewedAt: new Date().toISOString(), reviewIds: [...prev.reviewIds, reviewId], commentIds: [...prev.commentIds, ...commentIds], ...(reviewedBase ? { mergeBase: reviewedBase } : {}), patchId: move ? undefined : patchId(live) };
     saveState(draft.org, state);
     logEvent(draft.org, 'reviewed', { pr: key, head: draft.head, event: payload.event ?? 'PENDING', reviewId, findings: keep.map((f) => ({ severity: f.severity, path: f.path, line: f.line, id: f.id, memory: f.memory ?? [] })) });
+    await finishCheck(profile, draft.repo, draft.number, draft.head, state.prs[key]!.reviewIds, { comments: commentIds.length, severe, teammateBlock, reviewId });
     print({ pr: key, reviewId, event: payload.event ?? 'PENDING', comments: commentIds.length, dropped, ...(move ? { leftForNext: later.size } : {}) });
     return 0;
   },
@@ -774,6 +825,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       return 4;
     }
     if (sameHead(pull.head.sha, head)) {
+      await stageCheck(profile, repo, Number(n), stage);
       print({ moved: false, ...(pull.head.sha.startsWith(head) ? {} : { note: 'head typed wrong after character 12; use the 12-character head' }) });
       return 0;
     }
@@ -783,6 +835,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const move = await moveOf(profile, repo, pull.base.ref, head, now).catch(() => null);
     const what = move?.sameDiff ? { baseOnly: true } : move ? { rewritten: move.rewritten, touched: move.touched } : {};
     logEvent(org, 'moved', { pr: key, head, now, stage, ...what });
+    await stageCheck(profile, repo, Number(n), stage);
     print({ moved: true, ...what, now });
     return 0;
   },
@@ -812,6 +865,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     state.prs[key] = { ...(state.prs[key] ?? emptyPr(head)), head, reviewedAt: new Date().toISOString(), ...(base ? { mergeBase: base } : {}), patchId: files ? patchId(files) : undefined };
     saveState(org, state);
     logEvent(org, 'reviewed', { pr: key, head, event: 'NONE', findings: [], droppedByVerifier: v.dropped.length });
+    await finishCheck(loadProfile(org), repo, Number(n), head, state.prs[key]!.reviewIds, { comments: 0, severe: false });
     print({ pr: key, head, event: 'NONE', ...(moved ? { now: pull.head.sha } : {}) });
     return 0;
   },
@@ -941,7 +995,8 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const gh = await ghFor(profile.ghAccount);
     // Sign with the head the reply speaks about, not the one Sous last reviewed.
     const pull = await get<{ head: { sha: string } }>(gh, `repos/${repo}/pulls/${n}`);
-    const body = signed(text, config.attribution, pull.head.sha);
+    const bot = postsAsBot(profile) ? await botFor(profile, repo) : null;
+    const body = signed(text, attributionOf(config, profile, bot), pull.head.sha);
     const comments = await getAll<PrComment & { created_at: string }>(gh, `repos/${repo}/pulls/${n}/comments?per_page=100`);
     const thread = comments.filter((c) => c.id === Number(id) || c.in_reply_to_id === Number(id));
     const last = thread.length ? thread.reduce((a, c) => (c.id > a.id ? c : a)) : null;
@@ -949,7 +1004,8 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     if (values.amend) {
       // One reply per turn: rewrite the last one instead of adding a chain of corrections.
       if (!last || !lastIsReply || !pr.replyIds.includes(last.id)) throw new Error(`Sous has no last reply in thread ${id} to amend`);
-      await send(gh, 'PATCH', `repos/${repo}/pulls/comments/${last.id}`, { body });
+      // Only its author may edit a comment, and replies from before the org had an App are yours.
+      await send(bot && last.user?.login === bot.login ? bot.gh : gh, 'PATCH', `repos/${repo}/pulls/comments/${last.id}`, { body });
       logEvent(org, 'replied', { pr: key, thread: Number(id), reply: last.id, amended: true });
       print({ amended: last.id });
       return 0;
@@ -966,7 +1022,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     };
     const started = new Date(Date.now() - 1000).toISOString();
     let recovered = false;
-    const posted = await gh(['api', '-X', 'POST', `repos/${repo}/pulls/${n}/comments/${id}/replies`, '--input', '-'], JSON.stringify({ body }))
+    const posted = await (bot?.gh ?? gh)(['api', '-X', 'POST', `repos/${repo}/pulls/${n}/comments/${id}/replies`, '--input', '-'], JSON.stringify({ body }))
       .then((out) => JSON.parse(out) as { id: number; pull_request_review_id?: number })
       .catch(async (e) => {
         // A 5xx can come after GitHub stored the comment: adopt it rather than lose it or post twice.
@@ -1140,8 +1196,13 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const key = keyIn(state, prKey(repo, Number(n)));
     guardOutbound(org, profile, key, [message.join(' ')]);
     const own = state.prs[key]?.reviewIds ?? [];
-    await dismissOwn(gh, repo, Number(n), Number(id), await whoami(gh), own, message.join(' '));
+    const bot = await botFor(profile, repo);
+    // A block from before the org had an App is yours, not the bot's.
+    const author = bot ? (await get<{ user: { login: string } | null }>(gh, `repos/${repo}/pulls/${n}/reviews/${id}`)).user?.login : undefined;
+    const as = bot && author === bot.login ? bot : { gh, login: await whoami(gh) };
+    await dismissOwn(as.gh, repo, Number(n), Number(id), as.login, own, message.join(' '));
     logEvent(org, 'dismissed', { pr: key, reviewId: Number(id) });
+    await refreshCheck(profile, repo, Number(n), own);
     print({ dismissed: Number(id) });
     return 0;
   },
@@ -1695,6 +1756,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const planned = values.replay
       ? plan(checkout.files.filter((f) => !isNoise(f.path)).map((f) => ({ filename: f.path, additions: f.added, deletions: f.deleted })), { stacked: base !== (pull.head.repo?.default_branch ?? 'main'), orgRules: profile.ruleSources.length > 0, body: stripHidden(pull.body ?? '').text })
       : (JSON.parse((await self('plan', org, repo, n, ...sinceArgs, ...(values.session ? ['--session', values.session] : []))).out) as ContextInput['plan'] & ReturnType<typeof plan>);
+    if (!values.replay && !planned.tooLarge) await startCheck(profile, repo, Number(n), head);
     if (planned.tooLarge) {
       print({ tooLarge: true, files: checkout.files.length, base });
       return 0;

@@ -8,6 +8,7 @@ const FAKE_GH = `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify(args) + '\\n');
+fs.appendFileSync(process.env.FAKE_GH_LOG + '.tokens', JSON.stringify({ token: process.env.GH_TOKEN ?? null, args }) + '\\n');
 if (args.includes('--input')) fs.appendFileSync(process.env.FAKE_GH_LOG + '.sent', fs.readFileSync(0, 'utf8').replace(/\\n/g, '\\\\n').trim() + '\\n');
 if (args[0] === 'auth') { process.stdout.write('token\\n'); process.exit(0); }
 const routes = JSON.parse(fs.readFileSync(process.env.FAKE_GH_ROUTES, 'utf8'));
@@ -32,15 +33,16 @@ export function cli(org = 'o') {
   return {
     home,
     orgDir,
-    run(args: string[], routes: Record<string, unknown> = {}) {
+    run(args: string[], routes: Record<string, unknown> = {}, env: Record<string, string> = {}) {
       writeFileSync(join(home, 'routes.json'), JSON.stringify(routes));
-      writeFileSync(log, '');
+      for (const f of [log, `${log}.sent`, `${log}.tokens`]) writeFileSync(f, '');
       const r = spawnSync(process.execPath, [new URL('../bin/sous', import.meta.url).pathname, ...args], {
         encoding: 'utf8',
-        env: { ...process.env, SOUS_HOME: home, PATH: `${bin}:${process.env.PATH}`, FAKE_GH_ROUTES: join(home, 'routes.json'), FAKE_GH_LOG: log },
+        env: { ...process.env, SOUS_HOME: home, PATH: `${bin}:${process.env.PATH}`, FAKE_GH_ROUTES: join(home, 'routes.json'), FAKE_GH_LOG: log, ...env },
       });
-      const calls = readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as string[]);
-      return { code: r.status, out: r.stdout, err: r.stderr, json: () => JSON.parse(r.stdout), calls };
+      const lines = (f: string) => readFileSync(f, 'utf8').split('\n').filter(Boolean);
+      const calls = lines(log).map((l) => JSON.parse(l) as string[]);
+      return { code: r.status, out: r.stdout, err: r.stderr, json: () => JSON.parse(r.stdout), calls, /** Each body sent to GitHub. */ sent: lines(`${log}.sent`), /** Each call with the token it used. */ tokens: lines(`${log}.tokens`).map((l) => JSON.parse(l) as { token: string | null; args: string[] }) };
     },
     events: () => (existsSync(join(orgDir, 'events.jsonl')) ? readFileSync(join(orgDir, 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []),
   };

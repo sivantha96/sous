@@ -148,6 +148,19 @@ export async function findDue(gh: Gh, profile: Profile, state: OrgState, me: str
     }
   }
 
+  // The bot's reviews are not yours, so no search above finds a PR that only it reviewed (one you asked for by hand).
+  if (profile.app) {
+    const recent = new Date(Date.now() - 30 * 86_400_000).toISOString();
+    const known = new Set([...found.values()].map((i) => prKey(i.repository_url.split('/repos/')[1]!, i.number).toLowerCase()));
+    const missing = Object.entries(state.prs).flatMap(([k, p]) => (p.reviewedAt > recent && !known.has(k.toLowerCase()) ? [k] : []));
+    for (const repo of new Set(missing.map((k) => k.slice(0, k.lastIndexOf('#'))))) {
+      // A repo that was deleted or closed to you must not stop the others.
+      const open = await getAll<{ number: number; draft: boolean }>(gh, `repos/${repo}/pulls?state=open&per_page=100`).catch(() => []);
+      const url = `https://api.github.com/repos/${repo}`;
+      for (const p of open) if (!p.draft && missing.includes(prKey(repo, p.number))) found.set(`${url}#${p.number}`, { number: p.number, repository_url: url });
+    }
+  }
+
   const due: Omit<DueItem, 'depth'>[] = [];
   /** Each open PR's head branch and the base it targets, by `<repo> <head branch>`. */
   const branches = new Map<string, string>();
@@ -199,8 +212,8 @@ export async function findDue(gh: Gh, profile: Profile, state: OrgState, me: str
     }
     const reviews = await getAll<Parameters<typeof yourLatestHead>[0][number] & { id: number; state: string }>(gh, `repos/${repo}/pulls/${item.number}/reviews?per_page=100`);
     if (yourLatestHead(reviews, me, [...(seen?.reviewIds ?? []), ...replyOnlyReviews(await comments())]) === pull.head.sha) return;
-    // GitHub allows one pending review per person per PR, and Sous posts as you: yours blocks every post.
-    const pendingReview = reviews.find((r) => r.user?.login === me && r.state === 'PENDING' && !seen?.reviewIds.includes(r.id));
+    // GitHub allows one pending review per person per PR: yours blocks what Sous posts as you, never what its bot posts.
+    const pendingReview = profile.app && profile.postingMode === 'post' ? undefined : reviews.find((r) => r.user?.login === me && r.state === 'PENDING' && !seen?.reviewIds.includes(r.id));
     if (pendingReview) return void skipped.push({ pr: key, why: `blocked: your pending review ${pendingReview.id} (commit ${pendingReview.commit_id.slice(0, 8)}) blocks posting; submit or delete it on GitHub` });
     const fileList = await getAll<{ filename: string; patch?: string }>(gh, `repos/${repo}/pulls/${item.number}/files?per_page=100`);
     const files = fileList.map((f) => f.filename);

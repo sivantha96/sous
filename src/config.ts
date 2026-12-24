@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import type { AppRef } from './app.ts';
 import { orgDir, readJson, sousHome, writeJson } from './home.ts';
 
 export type PostingMode = 'post' | 'draft';
@@ -13,8 +14,6 @@ export interface Config {
   attribution: string;
   /** Eval case-runs allowed per day (cases × repeats), so the learning loop can't spend without limit. */
   evalBudgetPerDay: number;
-  /** Inline comments one review may carry; more is refused, so one PR can't be flooded. */
-  maxCommentsPerReview: number;
 }
 
 export interface Profile {
@@ -31,6 +30,8 @@ export interface Profile {
   linkHosts: string[];
   /** Installed Claude Code skills that hold this org's conventions, each for the paths it covers (`plugin:skill` or `skill`). */
   skills: { name: string; paths: string[] }[];
+  /** The org's shared GitHub App. With one, reviews, replies and checks come from its bot; without, from your account. */
+  app?: AppRef;
 }
 
 const configPath = (): string => join(sousHome(), 'config.json');
@@ -41,7 +42,7 @@ export function loadConfig(): Config {
   if (!c) throw new Error(`no ${configPath()}; run \`sous init\``);
   if (!Array.isArray(c.orgs)) throw new Error('config.json: "orgs" must be a list');
   if (c.attribution !== undefined && !/^\S.*\S$/.test(c.attribution)) throw new Error('config.json: "attribution" must be one line of text');
-  return { orgs: c.orgs, paused: c.paused ?? false, maxReviewsPerRun: c.maxReviewsPerRun ?? 6, attribution: c.attribution ?? 'From the AI reviewer', evalBudgetPerDay: c.evalBudgetPerDay ?? 15, maxCommentsPerReview: c.maxCommentsPerReview ?? 10 };
+  return { orgs: c.orgs, paused: c.paused ?? false, maxReviewsPerRun: c.maxReviewsPerRun ?? 6, attribution: c.attribution ?? 'From the AI reviewer', evalBudgetPerDay: c.evalBudgetPerDay ?? 15 };
 }
 
 export function saveConfig(c: Config): void {
@@ -66,6 +67,7 @@ export function loadProfile(org: string): Profile {
     postSuggestions: p.postSuggestions ?? false,
     linkHosts: p.linkHosts ?? [],
     skills: p.skills ?? [],
+    ...(p.app ? { app: p.app } : {}),
   };
 }
 
