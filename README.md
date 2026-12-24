@@ -1,6 +1,6 @@
 # Sous
 
-A PR reviewer that reviews the way you do, posts under your account, and learns from every review.
+A PR reviewer that reviews the way you do and learns from every review. It runs on your machine with your own Claude subscription, and posts as your org's shared bot or from your own GitHub account.
 
 Only the engine lives here. Everything Sous learns lives in `~/.sous` on your machine and is never pushed:
 
@@ -14,18 +14,76 @@ Only the engine lives here. Everything Sous learns lives in `~/.sous` on your ma
 
 ## Setup
 
-1. `pnpm install`
-2. `./bin/sous init`
-3. `./bin/sous org add <org>` (add `--draft` to start an org with pending reviews only)
-4. Run Claude Code in this folder and try `/review <PR link>`.
-5. For each org, create a Claude Code desktop scheduled task with this folder as its working directory, the prompt `/run <org>`, and an hourly schedule. Never run it more often than once an hour: a run keeps taking the next due PRs until none is left or 40 minutes have passed.
+You need:
+- [Claude Code](https://code.claude.com/docs/en/setup), signed in with your own subscription. Scheduled reviews also need the desktop app.
+- Node 26 or newer, `git`, and the [GitHub CLI](https://cli.github.com).
+- A GitHub account that can read the org's repos.
+- macOS, for the shared bot: its key is kept in the Keychain.
+
+### 1. Install
+
+```bash
+gh auth login
+git clone https://github.com/sivantha96/sous.git
+cd sous
+./bin/sous init
+```
+
+Sous needs no packages to run. `pnpm install` is only for working on Sous itself (`pnpm check`).
+
+### 2. Add your org, as drafts
+
+```bash
+./bin/sous org add <org> --draft
+```
+
+In draft mode a review stays pending on the PR, where only you can see it. If you use several GitHub accounts, sign in to each with `gh auth login` and add `--account <gh login>` to say which one reads this org.
+
+### 3. Try one review
+
+Run `claude` in this folder and accept the trust prompt: without it, Claude Code ignores Sous's guard and sandbox. Then:
+
+```
+/review https://github.com/<org>/<repo>/pull/<number>
+```
+
+Open the PR to read the pending review, then submit it or delete it. GitHub allows one pending review per person on a PR.
+
+### 4. Join the org's bot
+
+Skip this to post from your own account. Otherwise:
+
+- **First person in the org:** an org owner follows [One shared bot per org](#one-shared-bot-per-org) to create it.
+- **Everyone after that:** ask the owner for the App ID and a private key of your own, then run this and delete the file:
+
+  ```bash
+  ./bin/sous app join <org> --id <app id> --key <file.pem>
+  ```
+
+### 5. Go live
+
+In `~/.sous/orgs/<org>/profile.json`, change `"postingMode"` from `"draft"` to `"post"`. To stop posting at any time, run `./bin/sous pause <org>`: reviews become pending drafts again.
+
+### 6. Review on a schedule
+
+In the Claude Code desktop app, create a scheduled task for each org with this folder as its working directory, the prompt `/run <org>`, and an hourly schedule. Never run it more often than once an hour: a run keeps taking the next due PRs until none is left or 40 minutes have passed. Runs happen only while your computer is awake and the app is open.
+
+A run reviews your own open PRs and those that request your review, by name or through a team you are in. For any other PR, use `/review`.
+
+### After setup
+
+- Run `/learn` now and then. Sous asks what it was unsure about, and your answers become its rules.
+- Your voice starts neutral. Sous learns it from your own review comments and your edits to its comments.
+- To update, run `git pull` in this folder. Everything Sous has learned is in `~/.sous`, so an update never touches it.
 
 ## One shared bot per org
 
 Without an App, Sous posts from your own GitHub account. With one, reviews, replies and checks come from the org's bot, and everyone in the org shares it, each running their own Sous with their own Claude login, voice and memory. Your account still finds and reads the PRs, and resolves threads.
 
-1. An org owner runs `./bin/sous app create <org>` once, presses Create on GitHub, installs the App on the repos it should review, then runs the `sous app join` line it prints.
-2. For each teammate, the owner generates one more private key on the App's settings page. The teammate runs `./bin/sous app join <org> --id <app id> --key <file.pem>`, then deletes the file. When someone leaves, delete their key.
+1. An org owner, with steps 1 and 2 of the setup done, runs `./bin/sous app create <org>` once, presses Create on GitHub, installs the App on the repos it should review, then runs the `sous app join` line it prints. Sous can't post on a repo the App isn't installed on.
+2. Give the bot its picture: on the App's settings page (`https://github.com/organizations/<org>/settings/apps/<app slug>`), under **Display information**, upload `assets/logo.png`. GitHub has no API for this.
+3. To let the bot approve PRs in a repo, add `.github/sous.json` to its default branch (see **Approvals** below).
+4. For each teammate, the owner generates one more private key on the App's settings page. The teammate runs `./bin/sous app join <org> --id <app id> --key <file.pem>`, then deletes the file. When someone leaves, delete their key.
 
 The key is kept in the macOS Keychain. The guard refuses every agent the commands that read it, and `sous` trades it for a token that reaches one repo for an hour.
 
