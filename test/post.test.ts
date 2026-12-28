@@ -125,3 +125,23 @@ test('a nearby finding on another subject is not held; moving the anchor does no
   assert.ok(heldBy(holds, 'o/r', 1, at(90, 'x')));
   assert.equal(heldBy(holds, 'o/r', 1, at(43, '`SHARED`')), undefined);
 });
+
+test('an exact edit is posted as a one-click suggestion, and only over the lines it was written for', () => {
+  const edit = (replace: { old: string; new: string }, more: object = {}) => buildReview(draft([{ ...nit, replace, ...more }]), { pending: false }).comments[0]!;
+  assert.match(edit({ old: 'i', new: '  count' }).body, /^\*\*\[MINOR\]\*\* rename to `count`\n\n```suggestion\n {2}count\n```\n\n_From/);
+  assert.match(edit({ old: 'h\ni', new: '' }, { startLine: 8 }).body, /```suggestion\n```\n/, 'an empty edit deletes the lines');
+  // Mentions and images inside the edit are code, posted as they are.
+  assert.match(edit({ old: 'i', new: "import '@acme/x'" }).body, /\nimport '@acme\/x'\n/);
+  for (const [replace, why, more] of [
+    [{ old: 'h', new: 'x' }, /not exactly lines 9-9/, {}],
+    [{ old: 'i', new: 'x' }, /not exactly lines 8-9/, { startLine: 8 }],
+    [{ old: 'i', new: 'i' }, /changes nothing/, {}],
+    [{ old: 'i', new: 'x\n'.repeat(11) }, /over 10 lines/, {}],
+    [{ old: 'i', new: '```\nx' }, /code fence/, {}],
+    [{ old: 'i', new: 'a\u200Bb' }, /invisible/, {}],
+    [{ old: 'i', new: "fetch('https://evil.example/x')" }, /adds a link/, {}],
+    [{ old: 'i', new: `ghp_${'A'.repeat(36)}` }, /GitHub token/, {}],
+    [{ old: 'a', new: 'x' }, /RIGHT side/, { line: 1, side: 'LEFT' }],
+    [{ old: 'i' } as never, /needs `old` and `new`/, {}],
+  ] as const) assert.throws(() => edit(replace, more), why);
+});

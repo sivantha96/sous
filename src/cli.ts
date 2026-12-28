@@ -8,6 +8,8 @@ import { isPaused, loadConfig, loadProfile, saveConfig, saveProfile, type Config
 import { checkOutbound, ensureCanaries, otherOrgTerms } from './outbound.ts';
 import { prLockHolder, touchLocks } from './state.ts';
 import { hiddenInDiff, stripHidden } from './hidden.ts';
+import { saveFailedLogs, type CheckRun } from './ci-logs.ts';
+import { saveScreenshots } from './screenshots.ts';
 import { CODEOWNERS_PATHS, parseCodeowners, unownedChanges } from './owners.ts';
 import { dropBotBoilerplate } from './boilerplate.ts';
 import { findSkill } from './skills.ts';
@@ -406,6 +408,9 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     await run('git', ['config', '--local', '--unset-all', 'credential.helper'], { cwd: clone }).catch(() => undefined);
     await run('git', ['config', '--local', '--add', 'credential.helper', ''], { cwd: clone });
     await run('git', ['config', '--local', '--add', 'credential.helper', '!gh auth git-credential'], { cwd: clone });
+    // A PR's .lfsconfig can name any download server, and a required filter with no git-lfs installed fails the
+    // checkout: LFS files stay the small pointer files git stores.
+    for (const [k, v] of [['smudge', ''], ['process', ''], ['required', 'false']]) await run('git', ['config', '--local', `filter.lfs.${k}`, v!], { cwd: clone });
     await fetchLocked(() => run('git', fetchArgs(n, !values.replay), { cwd: clone, env }), clone);
     if (values.replay && !(await run('git', ['rev-parse', '-q', '--verify', `refs/remotes/origin/${base}`], { cwd: clone }).then(() => true, () => false))) {
       // A replay case's stacked base branch is deleted once it merges; its last head lives on as its own PR's ref.
@@ -1787,9 +1792,11 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       getAll<Comment>(gh, `repos/${repo}/pulls/${n}/comments?per_page=100`),
       getAll<Comment>(gh, `repos/${repo}/pulls/${n}/reviews?per_page=100`),
       getAll<Comment>(gh, `repos/${repo}/issues/${n}/comments?per_page=100`),
-      values.replay ? null : get<{ check_runs: { name: string; status: string; conclusion: string | null }[] }>(gh, `repos/${repo}/commits/${head}/check-runs?per_page=100`).then((r) => r.check_runs.map((x) => ({ name: x.name, conclusion: x.conclusion ?? x.status }))),
+      values.replay ? null : get<{ check_runs: CheckRun[] }>(gh, `repos/${repo}/commits/${head}/check-runs?per_page=100`).then((r) => r.check_runs),
       values.replay ? [] : getAll<Pull>(gh, `repos/${repo}/pulls?state=open&per_page=100`),
     ]);
+
+    const [ciLogs, screenshots] = await Promise.all([saveFailedLogs(gh, repo, checks ?? [], prText), saveScreenshots(gh, repo, Number(n), pull.body, prText)]);
 
     // Sibling PRs: same base, files in the deepest folder all of this PR's files share. At the repo's root everything is a sibling, so none is listed.
     const dirs = paths.map((p) => p.split('/').slice(0, -1));
@@ -1858,7 +1865,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     writeFileSync(contextFile, renderContext({
       repo, number: Number(n), head, title: stripHidden(pull.title).text, base, headRef: pull.head.ref, prText, checkout, ...(values.since ? { since: values.since } : {}), plan: planned, added,
       stacked: { ...(parent ? { parent: { number: parent.number, head: parent.head.sha } } : {}), children: others.filter((p) => p.base.ref === pull.head.ref).map((p) => ({ number: p.number, ref: p.head.ref, head: p.head.sha })), siblings },
-      comments: comments.filter(shown), threads, reviews: reviews.filter(shown), conversation: conversation.filter(shown), author: pull.user?.login ?? 'ghost', checks, rules,
+      comments: comments.filter(shown), threads, reviews: reviews.filter(shown), conversation: conversation.filter(shown), author: pull.user?.login ?? 'ghost', checks: checks?.map((x) => ({ name: x.name, conclusion: x.conclusion ?? x.status })) ?? null, ciLogs, screenshots, rules,
       // Best match first. No scoped rule is dropped, but past the first 40 each is one line; its `at` says where the rest is.
       memory: memory.map((m, i) => ({ at: m.at, trust: m.trust, text: trimBullet(m.text, i < 40 ? 700 : 140) })),
       questions: existsSync(questionsFile) ? openQuestions(readFileSync(questionsFile, 'utf8')) : [],

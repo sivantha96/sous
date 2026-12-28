@@ -20,6 +20,7 @@ Only the engine lives here. Everything Sous learns lives in `~/.sous` on your ma
 - **No overlap.** `/run` takes a lock on each org it covers (`sous due --lock`), so a run that is still reviewing when the next one starts keeps that org; the next run skips it. The lock is released before the learning round, which has its own. A run that dies leaves the lock, which expires after 90 minutes.
 - **Pace.** `maxReviewsPerRun` (default 6) is how many PRs a run reviews at the same time. The next one starts as soon as one is done, up to 40 minutes into the run; `sous pr-lock --started` refuses a claim past either limit. Nothing holds a PR back: not CodeRabbit, not CI, not a recent push. Stacks are reviewed from the bottom, which merges first.
 - **Learning.** A scheduled run's learning round runs at most every 3 hours and covers every run since the last one.
+- **What lenses see besides code.** `sous prepare` saves the end of up to 3 failed GitHub Actions logs and up to 5 images from the PR description. Only the lenses may open them: a PR's author controls both.
 - **By hand.** `/review <PR link>` reviews one PR now, whether or not it is due and whoever asked for review: it records the request with `sous ask`, which only the main session can run. Its cost and problems go through the same learning round as a scheduled run.
 - **Questions.** A run never stops to ask. Its doubts go to `questions.md`, each written with its background first (`prompts/question-format.md`), and `/learn` asks them one at a time.
 
@@ -41,6 +42,7 @@ Only the engine lives here. Everything Sous learns lives in `~/.sous` on your ma
 - A review never approves: `APPROVE` is not a value the review type can hold, and `postReview` refuses it at run time. The only approval comes from `settle` in `src/approvals.ts`, decided from every person's check by code, never by the model.
 - Requests changes for any critical or major finding; minors and nits only comment.
 - Every comment opens with its severity: **[CRITICAL]**, **[HIGH]** (major), **[MEDIUM]** (minor) or **[MINOR]** (nit, suggestion). `sous post` adds the label; the writer never does.
+- A one-click suggestion replaces exactly the lines it quotes from the diff, 10 at most, and adds no link, secret or invisible character. Otherwise `sous post` refuses it.
 - Paused orgs and orgs in draft mode get pending reviews.
 - Dismisses only its own reviews: posted by your account or the org's bot, carrying the Sous marker, and recorded in state.
 - Text that fails the voice lint is never posted.

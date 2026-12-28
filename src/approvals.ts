@@ -67,15 +67,22 @@ interface CheckRun {
   conclusion: string | null;
   started_at: string;
   external_id?: string | null;
+  details_url?: string | null;
   output?: { title?: string | null };
 }
 
-/** Each person's latest check on one commit, from this App only: anyone else could name a check "Sous (...)". */
-export function ballotsOf(runs: CheckRun[], now = Date.now()): Ballot[] {
+/**
+ * Each person's latest check on one commit, from this App only: anyone else could name a check "Sous (...)".
+ * A check sits on a commit, which two PRs can share, so one whose link names another PR is no vote on this one.
+ * A check with no such link (a running one from an older Sous) counts on every PR, which can only delay an approval.
+ */
+export function ballotsOf(runs: CheckRun[], n: number, now = Date.now()): Ballot[] {
   const latest = new Map<string, CheckRun>();
   for (const r of runs) {
     const login = /^Sous \((.+)\)$/.exec(r.name)?.[1];
     if (!login) continue;
+    const pr = /\/pull\/(\d+)(?:#|$)/.exec(r.details_url ?? '')?.[1];
+    if (pr && Number(pr) !== n) continue;
     const k = `${login.toLowerCase()} ${r.head_sha}`;
     if ((latest.get(k)?.id ?? -1) < r.id) latest.set(k, r);
   }
@@ -138,11 +145,12 @@ export async function settle(read: Gh, bot: { gh: Gh; login: string }, appId: nu
   const mine = reviews.filter((r) => r.user?.login === bot.login);
   // A force push drops commits from the PR; a block posted on one still counts its voter in.
   const shas = new Set([...commits.map((c) => c.sha), ...mine.map((r) => r.commit_id), head]);
-  const runs = (await Promise.all([...shas].map((sha) => get<{ check_runs: CheckRun[] }>(read, `repos/${repo}/commits/${sha}/check-runs?app_id=${appId}&per_page=100`).then((r) => r.check_runs)))).flat();
+  // `filter=all`: by default GitHub returns only the newest check of a name, which may be the other PR's.
+  const runs = (await Promise.all([...shas].map((sha) => get<{ check_runs: CheckRun[] }>(read, `repos/${repo}/commits/${sha}/check-runs?app_id=${appId}&filter=all&per_page=100`).then((r) => r.check_runs)))).flat();
   const sous = new Set(comments.filter((c) => hasMarker(c.body)).map((c) => c.id));
   const outcome = decide({
     head,
-    ballots: ballotsOf(runs, now),
+    ballots: ballotsOf(runs, n, now),
     policy,
     changed: files.flatMap((f) => [f.filename, ...(f.previous_filename ? [f.previous_filename] : [])]),
     openThreads: threads.filter((t) => !t.isResolved && t.firstCommentId !== undefined && sous.has(t.firstCommentId)).length,

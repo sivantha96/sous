@@ -26,6 +26,11 @@ export interface Finding {
   body: string;
   /** Only when the author needs a specific fix, or there is one solid solution. Otherwise name the issue and let them solve it. */
   fix?: string;
+  /**
+   * An exact edit the author can apply with one click: `old` is the anchor's current lines (`startLine` to `line`),
+   * `new` is what replaces all of them. `sous post` refuses it unless `old` is exactly what the diff holds there.
+   */
+  replace?: { old: string; new: string };
   /** A choice only the reviewer can make. Kept in eval drafts so it counts; never posted. */
   owner?: boolean;
   /** LEFT anchors on a removed line (a deleted guard); RIGHT, the default, on an added or kept one. */
@@ -57,7 +62,7 @@ const BANNED: [RegExp, string][] = [
 export function lintText(text: string): string[] {
   // A zero-width, bidi or BOM character renders as nothing: a quote of one must stay the escape the file has.
   // A fresh RegExp, because INVISIBLE is global and `.test` on a global regex keeps `lastIndex` between calls.
-  const invisible = new RegExp(INVISIBLE.source).test(text) ? ['invisible character (zero-width, bidi or BOM): write it as an escape such as \\uFEFF'] : [];
+  const invisible = new RegExp(INVISIBLE.source, 'u').test(text) ? ['invisible character (zero-width, bidi or BOM): write it as an escape such as \\uFEFF'] : [];
   // Quoted code is not voice; an emoji is refused there too.
   const prose = text.replace(/`[^`\n]+`/g, '``');
   return [...BANNED.filter(([re, what]) => re.test(what === 'emoji' ? text : prose)).map(([, what]) => what), ...invisible, ...findSecrets(text).map((s) => `${s} in text: cite where it is, never the value`)];
