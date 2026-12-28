@@ -1,3 +1,4 @@
+import { unheaded } from './comment.ts';
 import type { Finding, Quote, Side } from './voice-lint.ts';
 
 /** A model copies a quote exactly but often miscounts its line by a few. */
@@ -193,7 +194,7 @@ const firstSentence = (s: string): string => s.split(/\n|(?<=\.)\s/)[0] ?? s;
 export function isDuplicate(f: Pick<Finding, 'path' | 'line' | 'body'>, existing: { path: string; line: number | null; body: string }): boolean {
   if (existing.path !== f.path || existing.line === null || Math.abs(existing.line - f.line) > QUOTE_SLACK) return false;
   const a = words(firstSentence(f.body));
-  const b = words(firstSentence(existing.body));
+  const b = words(firstSentence(unheaded(existing.body)));
   if (a.size === 0 || b.size === 0) return false;
   const shared = [...a].filter((w) => b.has(w)).length;
   return shared / Math.min(a.size, b.size) >= 0.6;

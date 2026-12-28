@@ -46,3 +46,13 @@ test('review and run: head checks carry the session, an empty increment ends ear
   has(read('.claude/commands/learn-round.md'), 'medianPaidTokensPerReview', './bin/sous learn-lock <org>', '--every 3', '--learn');
   for (const text of [review, run]) assert.doesNotMatch(text, /sous (gate|reask)\b/);
 });
+
+test('a draft is judged before it posts, for one rewrite and never a drop, and a second pass stays independent', () => {
+  const review = read('.claude/commands/review.md');
+  has(review, '<draftStem>.check.json', 'never judge the rewrite again', '`secondPass`', 'never tell it what the first pass found', '`prTextMissing`');
+  has(agent('review-judge'), 'Draft check (before posting)', 'Never list a finding because it is small');
+  has(agent('writer'), 'One comment explains one case', 'Never drop a finding', '`title`');
+  has(agent('lens'), 'ends in `-b`', '"prTextQuote"', '"prTextAbsent"');
+  has(agent('verifier'), 'A higher PR in the stack', 'a title or a resolved mark alone is not enough', 'Never leave out a place with the same fault', '**Until then:**');
+  has(read('.claude/commands/learn-round.md'), './bin/sous misses <org>');
+});

@@ -202,6 +202,9 @@ test("the verifier, writer and review-judge can't read a PR's words through gh a
   assert.ok(!as('verifier', 'gh api repos/a/b/issues/272/comments'));
   assert.ok(!as('writer', 'gh api repos/a/b/pulls/272/reviews --paginate'));
   assert.ok(as('verifier', 'gh api repos/a/b/pulls/272/files'));
+  // One named comment, to see what a thread already settled; never the whole list.
+  assert.ok(as('verifier', 'gh api repos/a/b/pulls/comments/99'));
+  assert.ok(!as('verifier', 'gh api repos/a/b/pulls/comments'));
   assert.ok(as('lens', 'gh api repos/a/b/pulls/272'));
 });
 

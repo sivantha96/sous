@@ -178,3 +178,28 @@ test('memory --paths matches only the files a capped review reads', () => {
   assert.deepEqual(at(), ['rules/seed.md:1', 'rules/seed.md:2']);
   assert.deepEqual(at('--paths', paths), ['rules/seed.md:1']);
 });
+
+test('decisions checks a quote of the description against the title and description, never the comments below them', () => {
+  const c = cli();
+  const stem = join(c.home, 'r-1-abc');
+  writeFileSync(`${stem}.lens-a.json`, JSON.stringify({ lens: 'a', candidates: ['a-1', 'a-2', 'a-3', 'a-4'].map((id) => ({ id })) }));
+  const kept = (id: string, more: object) => ({ id, path: 'b.ts', line: 1, counterEvidence: [{ path: 'b.ts' }], ...more });
+  writeFileSync(`${stem}.verified.json`, JSON.stringify({ kept: [kept('a-1', { prTextQuote: 'Adds a  retry' }), kept('a-2', { prTextQuote: 'said below' }), kept('a-3', { prTextAbsent: 'Evidence' }), kept('a-4', { prTextAbsent: 'retry' })], dropped: [] }));
+  const missing = () => c.run(['decisions', `${stem}.verified.json`]);
+  assert.deepEqual(missing().json().prTextMissing, ['a-1', 'a-2', 'a-3', 'a-4'], 'with no PR text nothing is proven');
+  writeFileSync(`${stem}.pr-text.md`, '# T\n\nThis adds a\nretry.\n\n## Conversation\n\nsaid below\n');
+  const r = missing();
+  assert.deepEqual([r.code, r.json().prTextMissing], [1, ['a-2', 'a-4']]);
+});
+
+test('post refuses a draft with findings until the judge has read it', () => {
+  const c = cli();
+  const stem = join(c.home, 'r-1-aaaaaaaaaaaa');
+  writeFileSync(`${stem}.draft.json`, JSON.stringify({ org: 'o', repo: 'o/r', number: 1, head: HEAD, findings: [{ severity: 'nit', path: 'a.ts', line: 1, body: 'x' }] }));
+  writeFileSync(`${stem}.verified.json`, JSON.stringify({ kept: [{ id: 'a-1', severity: 'nit' }], dropped: [] }));
+  const refused = c.run(['post', `${stem}.draft.json`]);
+  assert.deepEqual([refused.code, refused.calls], [2, []]);
+  assert.match(refused.err, /no draft check/);
+  writeFileSync(`${stem}.check.json`, JSON.stringify({ rewrite: [] }));
+  assert.doesNotMatch(c.run(['post', `${stem}.draft.json`]).err, /no draft check/);
+});
