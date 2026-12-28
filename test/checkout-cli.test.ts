@@ -13,7 +13,7 @@ function prRepo(c: ReturnType<typeof cli>) {
   const up = join(c.home, 'upstream');
   mkdirSync(up);
   const git = (...a: string[]) => {
-    const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd: up, encoding: 'utf8' });
+    const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd: up, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
     return r.stdout.trim();
   };
   const write = (file: string, text: string) => writeFileSync(join(up, file), text);
@@ -247,7 +247,8 @@ test('prepare checks out, plans and writes one context file with what each lens 
     'repos/o/r/pulls/1/reviews': [],
     'repos/o/r/pulls/1/requested_reviewers': { users: [], teams: [] },
     'repos/o/r/issues/1/comments': [{ id: 6, user: bot, body: 'Next included review available in 9 minutes.' }],
-    [`repos/o/r/commits/${head}/check-runs`]: { check_runs: [{ name: 'ci', status: 'completed', conclusion: 'success' }, { name: 'e2e', status: 'in_progress', conclusion: null }] },
+    [`repos/o/r/commits/${head}/check-runs`]: { check_runs: [{ name: 'ci', status: 'completed', conclusion: 'success' }, { name: 'e2e', status: 'in_progress', conclusion: null }, { id: 77, name: 'unit', status: 'completed', conclusion: 'failure', app: { slug: 'github-actions' } }] },
+    'repos/o/r/actions/jobs/77/logs': 'expected 1, got 2',
     'repos/o/r/pulls': [{ number: 1, user: null, head: { ref: 'pr', sha: head }, base: { ref: 'main' } }, { number: 2, user: null, head: { ref: 'next', sha: 'f'.repeat(40) }, base: { ref: 'pr' } }],
     'repos/o/r': { private: true },
     graphql: { data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } } },
@@ -263,7 +264,7 @@ test('prepare checks out, plans and writes one context file with what each lens 
   const has = (...parts: string[]) => { for (const p of parts) assert.ok(text.includes(p), `missing: ${p}\n${text}`); };
   has(`Checkout (read every file here): ${out.tree}`, 'b.ts (+0/-1)', 'new.ts (+2/-0; new, 3 lines); declares `added`, `helper`');
   has('PRs stacked on this one: #2 (next,', '[5] bot[bot] on a.ts:2 (open): This drops the old value silently', '[6] bot[bot]: review limit notice; the run handles it');
-  has('- in_progress: e2e', '- success: ci', 'AGENTS.md (the whole repo), copy at', '  - 3: Tests');
+  has('- in_progress: e2e', '- success: ci', '- failure: unit', `unit: ${out.draftStem}.ci-77.pr-text.md`, 'Screenshots in the description', 'AGENTS.md (the whole repo), copy at', '  - 3: Tests');
   has('rules/seed.md:1 (lead): [scope: a.ts] Name the failing input.', 'held: "Is the rule right?". Sous posts nothing about it.');
   assert.ok(!text.includes('a long trail') && !text.includes('Because of reasons'), 'no evidence trail, and never the argument');
 });
@@ -279,4 +280,18 @@ test('prepare passes on a merged PR and an empty increment, and never plans or g
   assert.equal(nothing.code, 0, nothing.err);
   assert.ok(existsSync(nothing.json().nothingNew));
   assert.ok(!nothing.calls.some((a) => a.some((x) => x.includes('/check-runs'))));
+});
+
+test('LFS files stay pointers: no filter runs on a checkout, whatever the global git config asks', () => {
+  const c = cli();
+  const repo = prRepo(c);
+  const pointer = 'version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 3\n';
+  const head = repo.commit('pr', 'lfs', { 'a.bin': pointer, '.gitattributes': '*.bin filter=lfs\n' });
+  const ran = join(c.home, 'filter-ran');
+  const config = join(c.home, 'gitconfig');
+  writeFileSync(config, `[filter "lfs"]\n\tsmudge = touch ${ran}\n\tprocess = touch ${ran}\n\trequired = true\n`);
+  const r = c.run(['checkout', 'o', 'o/r', '1', head, 'main'], repo.pull(head), { GIT_CONFIG_GLOBAL: config });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(readFileSync(join(r.json().tree, 'a.bin'), 'utf8'), pointer);
+  assert.ok(!existsSync(ran));
 });

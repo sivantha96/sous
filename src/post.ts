@@ -1,5 +1,6 @@
 import { diffLines } from './evidence.ts';
-import { cleanForPublishing } from './published.ts';
+import { INVISIBLE } from './hidden.ts';
+import { cleanForPublishing, findSecrets } from './published.ts';
 import { get, send, type Gh } from './gh.ts';
 import { labelled, lintFinding, lintText, type Finding } from './voice-lint.ts';
 
@@ -57,7 +58,29 @@ export const hasMarker = (body: string | null | undefined): boolean => /<!-- sou
 export const signed = (text: string, attribution: string, head: string): string => `${cleanForPublishing(text.trim())}\n\n_${attribution}_\n\n${marker(head)}`;
 
 /** Every comment opens with its severity label: CRITICAL, HIGH, MEDIUM or MINOR. */
-const render = (f: Finding): string => labelled(f.severity, f.fix?.trim() ? `${f.body}\n\nFix: ${f.fix}` : f.body);
+const render = (f: Finding): string => labelled(f.severity, [f.body, f.fix?.trim() ? `Fix: ${f.fix}` : '', f.replace ? `\`\`\`suggestion\n${f.replace.new ? `${f.replace.new}\n` : ''}\`\`\`` : ''].filter(Boolean).join('\n\n'));
+
+const MAX_REPLACED = 10;
+const urls = (s: string): string[] => s.match(/\bhttps?:\/\/[^\s"'`<>)]+/gi) ?? [];
+
+/** Why a finding's one-click edit can't be offered. A click commits it, so it must replace exactly the lines it was written for. */
+function replaceProblems(f: Finding, lines: Map<number, string> | undefined): string[] {
+  if (!f.replace) return [];
+  const { old, new: text } = f.replace;
+  if (typeof old !== 'string' || typeof text !== 'string') return ['`replace` needs `old` and `new`'];
+  const out: string[] = [];
+  const from = f.startLine ?? f.line;
+  const now = Array.from({ length: Math.max(0, f.line - from + 1) }, (_, i) => lines?.get(from + i));
+  if (f.side === 'LEFT') out.push('`replace` needs the RIGHT side: a removed line can\'t be edited');
+  else if (now.some((l) => l === undefined) || now.join('\n') !== old) out.push(`\`replace.old\` is not exactly lines ${from}-${f.line} of the diff, indentation included`);
+  if (old === text) out.push('`replace` changes nothing');
+  if (now.length > MAX_REPLACED || text.split('\n').length > MAX_REPLACED) out.push(`\`replace\` is over ${MAX_REPLACED} lines: describe the fix instead`);
+  if (text.includes('```')) out.push('`replace.new` holds a code fence, which would end the suggestion early');
+  if (new RegExp(INVISIBLE.source, 'u').test(text)) out.push('`replace.new` holds an invisible character');
+  if (urls(text).some((u) => !urls(old).includes(u))) out.push('`replace.new` adds a link the code does not have');
+  out.push(...findSecrets(text).map((s) => `${s} in \`replace.new\``));
+  return out.map((p) => `${p}; correct it, or leave \`replace\` out`);
+}
 
 /** RIGHT-side line numbers a review comment may anchor to: lines a hunk adds or keeps. */
 export const rightLines = (patch: string | undefined): Set<number> => diffLines(patch).RIGHT;
@@ -125,6 +148,7 @@ export function buildReview(
   for (const f of d.findings) {
     const lines = anchors.get(f.path)?.[f.side ?? 'RIGHT'];
     if (!lines?.has(f.line)) problems.push(`${f.path}:${f.line}: not a line in the diff; GitHub would reject the whole review`);
+    problems.push(...replaceProblems(f, anchors.get(f.path)?.text).map((p) => `${f.path}:${f.line}: ${p}`));
     if (f.startLine !== undefined) {
       // GitHub needs every line of a range inside one hunk, so each line between must be a diff line too.
       const span = Array.from({ length: f.line - f.startLine + 1 }, (_, i) => f.startLine! + i);

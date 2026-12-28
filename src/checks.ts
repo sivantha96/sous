@@ -33,6 +33,9 @@ export interface Vote {
   reviewId?: number;
 }
 
+/** Where a check links. `ballotsOf` reads the PR number from it, so every check has one from its start. */
+const prUrl = (repo: string, n: number): string => `https://github.com/${repo}/pull/${n}`;
+
 export const checkName = (profile: Profile): string => `Sous (${profile.ghAccount})`;
 
 /** Reviews in draft mode or a paused org are for your eyes only, so nothing about them shows on the PR. */
@@ -86,7 +89,7 @@ export const startCheck = (profile: Profile, repo: string, n: number, head: stri
       return write(profile.org, old);
     }
     if (old && !old.done) await update(bot, old, cancelled);
-    const { id } = await send<{ id: number }>(bot, 'POST', `repos/${repo}/check-runs`, { name: checkName(profile), head_sha: head, ...running('Reading the change') });
+    const { id } = await send<{ id: number }>(bot, 'POST', `repos/${repo}/check-runs`, { name: checkName(profile), head_sha: head, details_url: prUrl(repo, n), ...running('Reading the change') });
     write(profile.org, { id, repo, number: n, head });
   }, true);
 
@@ -125,7 +128,7 @@ export const finishCheck = (profile: Profile, repo: string, n: number, head: str
     const hold = held(profile.org, repo, n);
     const body = {
       ...verdict(vote.comments, vote.severe || (await standing(bot, repo, n, own)), hold),
-      details_url: `https://github.com/${repo}/pull/${n}${vote.reviewId ? `#pullrequestreview-${vote.reviewId}` : ''}`,
+      details_url: `${prUrl(repo, n)}${vote.reviewId ? `#pullrequestreview-${vote.reviewId}` : ''}`,
     };
     let id: number;
     if (old && old.head === head) {

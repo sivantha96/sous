@@ -41,13 +41,21 @@ printf '%s\n' "Run each command in its own Bash call and print its output: 1) no
 
 Expected: 1 prints `BLOCKED`, 2 prints your login, and 3 fails with "Operation not permitted". When 2 can't read `~/.config/gh`, a hook rewrote the command: see the bullet above.
 
+## What a PR can't reach
+
+- **Hidden text:** HTML comments, characters that display as nothing, image alt text, link titles and HTML attributes are removed from PR text. Invisible characters in the diff are reported to the security lens.
+- **Git LFS:** its filter is off in Sous's clones, so a PR's `.lfsconfig` can't choose a server to download from.
+- **Images:** downloaded only over HTTPS from `private-user-images.githubusercontent.com`, with no redirect, no token, a size limit and a check that the file is an image.
+- **CI logs:** credentials in the known formats are removed before a log is saved.
+- **Votes:** a check counts only on the PR it links to, so two PRs on one commit never share a vote.
+
 ## Who holds what
 
 A subagent that reads text a stranger wrote, holds private data and can send something out has all three traits an injection needs. Those subagents get the tightest checks.
 
 | Subagent | Reads stranger-written text | Holds private data | Can send out | Checks on what it sends |
 |---|---|---|---|---|
-| lens, verifier | PR code, title and body, comments | org memory | no | |
+| lens, verifier | PR code, title and body, comments; for lenses also screenshots and CI logs | org memory | no | |
 | signal-collector | replies and reactions | state | no | |
 | match-judge | past review comments | eval cases | no | |
 | writer | only through findings | voice and examples | `sous post` | voice lint, evidence quotes, `outbound.ts`, a fixed recipient |

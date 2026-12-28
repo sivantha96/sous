@@ -56,6 +56,7 @@ test('ballots come from each person\'s latest check; a dead or cancelled one is 
       run(7, 'Sous (fay)', 'completed', 'cancelled'),
       run(8, 'CI', 'completed', 'failure'),
     ],
+    1,
     now,
   );
   assert.deepEqual(
@@ -71,7 +72,7 @@ test('ballots come from each person\'s latest check; a dead or cancelled one is 
 
 /** A GitHub that keeps checks and reviews, enough for `settle`. */
 function fakeGitHub(opts: { commits?: string[]; author?: string } = {}) {
-  const checks: { id: number; name: string; head_sha: string; status: string; conclusion: string | null; started_at: string; external_id: string }[] = [];
+  const checks: { id: number; name: string; head_sha: string; status: string; conclusion: string | null; started_at: string; external_id: string; details_url: string }[] = [];
   const reviews: { id: number; user: { login: string }; state: string; commit_id: string; body: string }[] = [];
   const reviewComments: Record<number, { body: string }[]> = {};
   let id = 100;
@@ -102,13 +103,14 @@ function fakeGitHub(opts: { commits?: string[]; author?: string } = {}) {
     if (path.includes('/pulls/1/files')) return page([{ filename: 'src/a.ts' }]);
     if (path.includes('/pulls/1/comments')) return page([]);
     const cr = /commits\/(\w+)\/check-runs/.exec(path);
-    if (cr) return page({ check_runs: checks.filter((c) => c.head_sha === cr[1]) });
+    // As GitHub does: only the newest check of each name, unless every one is asked for.
+    if (cr) return page({ check_runs: checks.filter((c) => c.head_sha === cr[1] && (path.includes('filter=all') || !checks.some((d) => d.name === c.name && d.head_sha === c.head_sha && d.id > c.id))) });
     throw new Error(`unexpected read ${path}`);
   };
   /** What `finishCheck` or `startCheck` writes: this person's check, before their Sous reads anyone's. */
-  const vote = (login: string, conclusion: string | null, sha = HEAD) => {
+  const vote = (login: string, conclusion: string | null, sha = HEAD, pr = 1) => {
     const at = new Date().toISOString();
-    checks.push({ id: ++id, name: `Sous (${login})`, head_sha: sha, status: conclusion ? 'completed' : 'in_progress', conclusion, started_at: at, external_id: at });
+    checks.push({ id: ++id, name: `Sous (${login})`, head_sha: sha, status: conclusion ? 'completed' : 'in_progress', conclusion, started_at: at, external_id: at, details_url: `https://github.com/o/r/pull/${pr}#pullrequestreview-7` });
   };
   const block = (sha: string) => {
     reviews.push({ id: ++id, user: { login: BOT }, state: 'CHANGES_REQUESTED', commit_id: sha, body: '' });
@@ -185,4 +187,18 @@ test("the PR author's own Sous passing approves", async () => {
   f.vote('cy', 'success');
   assert.equal((await f.settle()).act, 'approve');
   assert.equal(approvals(f), 1);
+});
+
+test('a pass on another PR with the same commit never replaces a block on this one', async () => {
+  const f = fakeGitHub();
+  f.vote('ana', 'failure');
+  f.block(HEAD);
+  f.vote('ana', 'success', HEAD, 2);
+  f.vote('bo', 'success');
+  assert.equal((await f.settle()).act, 'blocked');
+  assert.deepEqual(f.reviews.map((r) => r.state), ['CHANGES_REQUESTED']);
+  // Nor is a pass there a vote here.
+  const other = fakeGitHub();
+  other.vote('ana', 'success', HEAD, 2);
+  assert.equal((await other.settle()).act, 'wait');
 });

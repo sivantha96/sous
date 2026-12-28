@@ -1,13 +1,16 @@
-/** Credential shapes that must never reach GitHub. Shared by the voice lint (refuse) and publishing (redact). */
+/**
+ * Credential shapes that must never reach GitHub. Shared by the voice lint (refuse) and publishing (redact).
+ * A distinctive prefix needs no word boundary before it: logs put a colour code or an escaped newline right there.
+ */
 export const SECRET_PATTERNS: [RegExp, string][] = [
-  [/\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, 'GitHub token'],
-  [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, 'GitHub token'],
-  [/\b(AKIA|ASIA)[A-Z0-9]{16}\b/g, 'AWS access key'],
-  [/\bsk-(ant-|proj-|or-)?[A-Za-z0-9_-]{20,}\b/g, 'API key'],
-  [/\bxox[abposr]-[A-Za-z0-9-]{10,}\b/g, 'Slack token'],
+  // An App's token may be `ghs_<app id>_<JWT>`.
+  [/ghs_[A-Za-z0-9]{1,40}_eyJ[\w-]{10,}(?:\.[\w-]+){0,2}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}/g, 'GitHub token'],
+  [/(?:\b|(?<=\\[nrt])|(?<=\[[\d;]*m))(AKIA|ASIA)[A-Z0-9]{16}\b/g, 'AWS access key'],
+  [/(sk-ant-|\bsk-)[A-Za-z0-9_-]{20,}/g, 'API key'],
+  [/xox[abposr]-[A-Za-z0-9-]{10,}\b/g, 'Slack token'],
   [/\bdp\.(st|ct|pt|sa|scim)\.[A-Za-z0-9_.-]{20,}\b/g, 'Doppler token'],
-  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, 'private key'],
-  [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, 'JWT'],
+  [/-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|(?:\s*[A-Za-z0-9+/=]{16,})+)/g, 'private key'],
+  [/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, 'JWT'],
 ];
 
 export const findSecrets = (text: string): string[] => SECRET_PATTERNS.filter(([re]) => new RegExp(re.source).test(text)).map(([, what]) => what);

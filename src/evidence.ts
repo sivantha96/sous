@@ -3,9 +3,9 @@ import type { Finding, Quote, Side } from './voice-lint.ts';
 /** A model copies a quote exactly but often miscounts its line by a few. */
 export const QUOTE_SLACK = 3;
 
-/** Line numbers a review comment may anchor to on each side: lines a hunk keeps or adds (RIGHT), keeps or removes (LEFT). */
-export function diffLines(patch: string | undefined): { RIGHT: Set<number>; LEFT: Set<number> } {
-  const out = { RIGHT: new Set<number>(), LEFT: new Set<number>() };
+/** Line numbers a review comment may anchor to on each side: lines a hunk keeps or adds (RIGHT), keeps or removes (LEFT). `text` is each RIGHT line's own text. */
+export function diffLines(patch: string | undefined): { RIGHT: Set<number>; LEFT: Set<number>; text: Map<number, string> } {
+  const out = { RIGHT: new Set<number>(), LEFT: new Set<number>(), text: new Map<number, string>() };
   let left = 0;
   let right = 0;
   let inHunk = false;
@@ -19,6 +19,7 @@ export function diffLines(patch: string | undefined): { RIGHT: Set<number>; LEFT
     }
     // A deleted file's header is `+0,0`, so `right === 0` can't mean "before the first hunk".
     if (!inHunk || row.startsWith('\\')) continue;
+    if (!row.startsWith('-')) out.text.set(right, row.slice(1));
     if (row.startsWith('-')) out.LEFT.add(left++);
     else if (row.startsWith('+')) out.RIGHT.add(right++);
     else {
