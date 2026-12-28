@@ -234,7 +234,7 @@ test('prepare checks out, plans and writes one context file with what each lens 
   const repo = prRepo(c);
   repo.commit('main', 'rules', { 'AGENTS.md': '# Rules\n\n## Tests\n\nEvery fix has a test.\n' });
   repo.mergeMain();
-  const head = repo.commit('pr', 'drop an export', { 'b.ts': 'b1\nb3\n', 'new.ts': 'export const added = 1;\nfunction helper() {}\n' });
+  const head = repo.commit('pr', 'drop an export', { 'b.ts': 'b1\nb3\n', 'new.ts': 'export const added = 1;\nfunction helper() {}\n', '.mcp.json': '{}\n' });
   mkdirSync(join(c.orgDir, 'rules'));
   writeFileSync(join(c.orgDir, 'rules', 'seed.md'), '- [scope: a.ts] Name the failing input. (count: 2) (evidence: a long trail)\n');
   writeFileSync(join(c.orgDir, 'questions.md'), '# Open questions\n\n## Is the rule right?\n\n- **Where:** o/r#9\n- **Evidence:** rules/seed.md:1\n- **Until then:** Sous posts nothing about it.\n');
@@ -242,14 +242,14 @@ test('prepare checks out, plans and writes one context file with what each lens 
   const routes = {
     ...repo.pull(head),
     'repos/o/r/pulls/1': { state: 'open', merged_at: null, number: 1, title: 'Drop it', body: 'Why.', labels: [], user: { login: 'author' }, base: { ref: 'main' }, head: { sha: head, ref: 'pr', repo: { default_branch: 'main' } } },
-    'repos/o/r/pulls/1/files': [{ filename: 'a.ts', additions: 1, deletions: 1, patch: '@@ -1 +1 @@\n-a\n+b' }, { filename: 'b.ts', additions: 0, deletions: 1, patch: '@@ -1 +1 @@\n-a\n+b' }, { filename: 'new.ts', status: 'added', additions: 2, deletions: 0, patch: '@@ -0,0 +1 @@\n+b' }, { filename: 'x.md', additions: 1, deletions: 1, patch: '@@ -1 +1 @@\n-a\n+b' }],
+    'repos/o/r/pulls/1/files': [{ filename: 'a.ts', additions: 1, deletions: 1, patch: '@@ -1 +1 @@\n-a\n+b' }, { filename: 'b.ts', additions: 0, deletions: 1, patch: '@@ -1 +1 @@\n-a\n+b' }, { filename: 'new.ts', status: 'added', additions: 2, deletions: 0, patch: '@@ -0,0 +1 @@\n+b' }, { filename: 'x.md', additions: 1, deletions: 1, patch: '@@ -1 +1 @@\n-a\n+b' }, { filename: '.mcp.json', status: 'added', additions: 1, deletions: 0, patch: '@@ -0,0 +1 @@\n+{}' }],
     'repos/o/r/pulls/1/comments': [{ id: 5, user: bot, path: 'a.ts', line: 2, body: '<img src="x"> **This drops the old value silently**\n\nBecause of reasons.' }],
-    'repos/o/r/pulls/1/reviews': [],
+    'repos/o/r/pulls/1/reviews': [{ id: 8, user: { login: 'me' }, state: 'COMMENTED', body: 'how was this tested?\n\n_From me_\n\n<!-- sous:abc123 -->' }],
     'repos/o/r/pulls/1/requested_reviewers': { users: [], teams: [] },
     'repos/o/r/issues/1/comments': [{ id: 6, user: bot, body: 'Next included review available in 9 minutes.' }],
     [`repos/o/r/commits/${head}/check-runs`]: { check_runs: [{ name: 'ci', status: 'completed', conclusion: 'success' }, { name: 'e2e', status: 'in_progress', conclusion: null }, { id: 77, name: 'unit', status: 'completed', conclusion: 'failure', app: { slug: 'github-actions' } }] },
     'repos/o/r/actions/jobs/77/logs': 'expected 1, got 2',
-    'repos/o/r/pulls': [{ number: 1, user: null, head: { ref: 'pr', sha: head }, base: { ref: 'main' } }, { number: 2, user: null, head: { ref: 'next', sha: 'f'.repeat(40) }, base: { ref: 'pr' } }],
+    'repos/o/r/pulls': [{ number: 1, user: null, head: { ref: 'pr', sha: head }, base: { ref: 'main' } }, { number: 2, user: null, head: { ref: 'next', sha: 'f'.repeat(40) }, base: { ref: 'pr' } }, { number: 3, user: null, head: { ref: 'last', sha: 'e'.repeat(40) }, base: { ref: 'next' } }],
     'repos/o/r': { private: true },
     graphql: { data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } } },
     user: { login: 'me' },
@@ -257,16 +257,26 @@ test('prepare checks out, plans and writes one context file with what each lens 
   const r = c.run(['prepare', 'o', 'o/r', '1', head, 'main'], routes);
   assert.equal(r.code, 0, r.err);
   const out = r.json();
-  assert.deepEqual([out.filesRead, out.filesTotal, out.draftStem.endsWith(`r-1-${head.slice(0, 12)}`)], [4, 4, true]);
+  assert.deepEqual([out.filesRead, out.filesTotal, out.draftStem.endsWith(`r-1-${head.slice(0, 12)}`)], [5, 5, true]);
   assert.deepEqual([out.light, out.lenses, out.fullLenses.includes('correctness')], [true, ['light'], true]);
   assert.ok(existsSync(out.prText) && existsSync(out.diffFile));
   const text = readFileSync(out.contextFile, 'utf8');
   const has = (...parts: string[]) => { for (const p of parts) assert.ok(text.includes(p), `missing: ${p}\n${text}`); };
   has(`Checkout (read every file here): ${out.tree}`, 'b.ts (+0/-1)', 'new.ts (+2/-0; new, 3 lines); declares `added`, `helper`');
   has('PRs stacked on this one: #2 (next,', '[5] bot[bot] on a.ts:2 (open): This drops the old value silently', '[6] bot[bot]: review limit notice; the run handles it');
+  has('The whole stack above this one: #2, #3. Its top: #3 at eeee', '[8] Sous, in a review body, with no thread: how was this tested?', 'Left out of the checkout on purpose (AI config): .mcp.json. Read one with');
   has('- in_progress: e2e', '- success: ci', '- failure: unit', `unit: ${out.draftStem}.ci-77.pr-text.md`, 'Screenshots in the description', 'AGENTS.md (the whole repo), copy at', '  - 3: Tests');
   has('rules/seed.md:1 (lead): [scope: a.ts] Name the failing input.', 'held: "Is the rule right?". Sous posts nothing about it.');
   assert.ok(!text.includes('a long trail') && !text.includes('Because of reasons'), 'no evidence trail, and never the argument');
+  // The next push: what the last verifier dropped is told, from wherever its file was moved.
+  const stale = join(c.orgDir, 'drafts', 'stale-1');
+  mkdirSync(stale, { recursive: true });
+  writeFileSync(join(stale, `r-1-${repo.first.slice(0, 12)}.verified.json`), JSON.stringify({ kept: [], dropped: [{ id: 'x-1', claim: 'the export is still used', why: 'no caller is left' }] }));
+  const next = c.run(['prepare', 'o', 'o/r', '1', head, 'main', '--since', repo.first], routes);
+  assert.equal(next.code, 0, next.err);
+  const again = readFileSync(next.json().contextFile, 'utf8');
+  assert.match(again, /the export is still used Dropped: no caller is left/);
+  assert.match(text, /never posted\. Raise one again only[^\n]*\nnone\n/);
 });
 
 test('prepare passes on a merged PR and an empty increment, and never plans or gathers for them', () => {

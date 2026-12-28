@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildReview as build, dismissOwn, hasMarker, heldBy, LintError, openQuestions, rightLines, signed, type Draft } from '../src/post.ts';
+import { plainBadges } from '../src/comment.ts';
 import type { Gh } from '../src/gh.ts';
 
 const head = 'a'.repeat(40);
@@ -16,13 +17,13 @@ test('any major requests changes; minors and nits only comment', () => {
   assert.equal(buildReview(draft([major]), { pending: false, ownPr: true }).event, 'COMMENT', 'GitHub refuses request-changes on your own PR');
 });
 
-test('every comment opens with its severity label, and a critical requests changes', () => {
+test('every comment opens with its severity badge, and a critical requests changes', () => {
   const critical = { ...major, severity: 'critical' as const };
   const minor = { ...nit, severity: 'minor' as const };
   const p = buildReview(draft([critical, major, minor, nit]), { pending: false });
-  assert.deepEqual(p.comments.map((c) => c.body.split(' ')[0]), ['**[CRITICAL]**', '**[HIGH]**', '**[MEDIUM]**', '**[MINOR]**']);
+  assert.deepEqual(p.comments.map((c) => plainBadges(c.body).split(' ')[0]), ['[CRITICAL]', '[HIGH]', '[MEDIUM]', '[MINOR]']);
   assert.equal(buildReview(draft([critical]), { pending: false }).event, 'REQUEST_CHANGES');
-  assert.throws(() => buildReview(draft([{ ...major, body: 'HIGH: this throws on an empty list' }]), { pending: false }), /severity label written in the body/);
+  assert.throws(() => buildReview(draft([{ ...major, body: 'HIGH: this throws on an empty list' }]), { pending: false }), /severity label written in the body or title/);
   assert.throws(() => buildReview(draft([{ ...major, severity: 'blocker' as never }]), { pending: false }), /unknown severity/);
 });
 
@@ -34,16 +35,16 @@ test('no review body; every comment carries the Sous marker', () => {
   const p = buildReview(draft([major]), { pending: false });
   assert.equal(p.body, '');
   assert.ok(p.comments.every((c) => hasMarker(c.body)));
-  assert.match(p.comments[0]!.body, /Fix: return early/);
+  assert.match(p.comments[0]!.body, /\n\n<details><summary>Fix<\/summary>\n\nreturn early[^\n]*\n\n<\/details>\n\n_From/);
 });
 
 test('voice lint refuses to post', () => {
   assert.throws(() => buildReview(draft([{ ...major, body: 'please fix this — it breaks' }]), { pending: false }), LintError);
 });
 
-test('fix is optional; Fix: appears only when given', () => {
+test('fix is optional; its fold appears only when given', () => {
   const p = buildReview(draft([{ ...major, fix: undefined }]), { pending: false });
-  assert.doesNotMatch(p.comments[0]!.body, /Fix:/);
+  assert.doesNotMatch(p.comments[0]!.body, /<details>/);
 });
 
 test('every comment ends with the italic attribution', () => {
@@ -128,7 +129,7 @@ test('a nearby finding on another subject is not held; moving the anchor does no
 
 test('an exact edit is posted as a one-click suggestion, and only over the lines it was written for', () => {
   const edit = (replace: { old: string; new: string }, more: object = {}) => buildReview(draft([{ ...nit, replace, ...more }]), { pending: false }).comments[0]!;
-  assert.match(edit({ old: 'i', new: '  count' }).body, /^\*\*\[MINOR\]\*\* rename to `count`\n\n```suggestion\n {2}count\n```\n\n_From/);
+  assert.match(plainBadges(edit({ old: 'i', new: '  count' }).body), /^\[MINOR\] rename to `count`\n\n<details><summary>Fix<\/summary>\n\n```suggestion\n {2}count\n```\n\n<\/details>\n\n_From/);
   assert.match(edit({ old: 'h\ni', new: '' }, { startLine: 8 }).body, /```suggestion\n```\n/, 'an empty edit deletes the lines');
   // Mentions and images inside the edit are code, posted as they are.
   assert.match(edit({ old: 'i', new: "import '@acme/x'" }).body, /\nimport '@acme\/x'\n/);

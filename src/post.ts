@@ -1,8 +1,9 @@
+import { folded, headed } from './comment.ts';
 import { diffLines } from './evidence.ts';
 import { INVISIBLE } from './hidden.ts';
 import { cleanForPublishing, findSecrets } from './published.ts';
 import { get, send, type Gh } from './gh.ts';
-import { labelled, lintFinding, lintText, type Finding } from './voice-lint.ts';
+import { lintFinding, lintText, type Finding } from './voice-lint.ts';
 
 /** APPROVE is deliberately not in this type: a draft never approves. Only `settle` in approvals.ts does, from the votes. */
 export type ReviewEvent = 'COMMENT' | 'REQUEST_CHANGES';
@@ -57,8 +58,8 @@ export const hasMarker = (body: string | null | undefined): boolean => /<!-- sou
 /** Every comment and reply Sous posts ends with the italic attribution, then the hidden marker. */
 export const signed = (text: string, attribution: string, head: string): string => `${cleanForPublishing(text.trim())}\n\n_${attribution}_\n\n${marker(head)}`;
 
-/** Every comment opens with its severity label: CRITICAL, HIGH, MEDIUM or MINOR. */
-const render = (f: Finding): string => labelled(f.severity, [f.body, f.fix?.trim() ? `Fix: ${f.fix}` : '', f.replace ? `\`\`\`suggestion\n${f.replace.new ? `${f.replace.new}\n` : ''}\`\`\`` : ''].filter(Boolean).join('\n\n'));
+/** Every comment opens with its severity badge (CRITICAL, HIGH, MEDIUM or MINOR) and its title, and folds its fix. */
+const render = (f: Finding): string => headed(f, [f.body, folded([f.fix?.trim(), f.replace ? `\`\`\`suggestion\n${f.replace.new ? `${f.replace.new}\n` : ''}\`\`\`` : ''].filter(Boolean).join('\n\n'))].filter(Boolean).join('\n\n'));
 
 const MAX_REPLACED = 10;
 const urls = (s: string): string[] => s.match(/\bhttps?:\/\/[^\s"'`<>)]+/gi) ?? [];
@@ -135,7 +136,7 @@ export function buildReview(
 ): ReviewPayload {
   const problems = d.findings.flatMap((f) => lintFinding(f).map((p) => `${f.path}:${f.line}: ${p}`));
   for (const f of d.findings) {
-    const q = heldBy(opts.questions ?? [], d.repo, d.number, { path: f.path, line: f.line, evidence: f.evidence, text: `${f.body}\n${f.fix ?? ''}` });
+    const q = heldBy(opts.questions ?? [], d.repo, d.number, { path: f.path, line: f.line, evidence: f.evidence, text: `${f.title ?? ''}\n${f.body}\n${f.fix ?? ''}` });
     if (q) problems.push(`${f.path}:${f.line}: held by an open question in questions.md ("${q.heading}"); it goes to Sivantha, not the PR`);
   }
   if (!opts.suggestions) for (const f of d.findings.filter((f) => f.severity === 'suggestion')) problems.push(`${f.path}:${f.line}: suggestions are off for this org; leave them out (they still count in evals)`);
@@ -157,8 +158,8 @@ export function buildReview(
   }
   if (problems.length) throw new LintError(problems);
 
-  // The body is empty unless the review was partial or has a point about the PR itself.
   const payload: ReviewPayload = {
+    // The body is empty unless the review was partial or has a point about the PR itself.
     // The reviewed head, or the PR's new one when a force push dropped the reviewed head from the PR.
     commit_id: opts.commit ?? d.head,
     body: body.length ? signed(body.join('\n'), opts.attribution, d.head) : '',

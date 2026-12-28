@@ -16,7 +16,9 @@ import { findSkill } from './skills.ts';
 import { changedPatches, conventionsFor, diffFiles, diffSizes, fetchArgs, fetchLocked, filesIn, generatedGlobs, headMove, parseNumstat, prefetchBase, sameHead, type HeadMove } from './checkout.ts';
 import { helpFor } from './help.ts';
 import { findDue, mapLimit, patchId, RUN_BUDGET_MINUTES, takeOrder } from './due.ts';
-import { changedNames, relevant, renderContext, trimBullet, type Comment, type ContextInput } from './context.ts';
+import { changedNames, gist, relevant, renderContext, trimBullet, type Comment, type ContextInput } from './context.ts';
+import { plainBadges, unheaded } from './comment.ts';
+import { missed, withMisses, type Raised, type Reviewed } from './misses.ts';
 import { get, getAll, ghFor, send, whoami } from './gh.ts';
 import { appendLine, focusPath, meDir, orgDir, readJson, sousHome, writeJson } from './home.ts';
 import { buildDenylist, findLeaks } from './leak.ts';
@@ -50,10 +52,18 @@ function guardOutbound(org: string, profile: Profile, key: string, texts: string
     logEvent(org, 'post-failed', { pr: key, error: (e as Error).message.slice(0, 300) });
     throw e;
   }
-  const problems = texts.flatMap((t, i) => checkOutbound(t, rules).map((p) => (texts.length > 1 ? `comment ${i + 1}: ${p}` : p)));
+  // The badges are Sous's own images, from an address no draft can change.
+  const problems = texts.flatMap((t, i) => checkOutbound(plainBadges(t), rules).map((p) => (texts.length > 1 ? `comment ${i + 1}: ${p}` : p)));
   if (problems.length === 0) return;
   logEvent(org, 'outbound-refused', { pr: key, problems });
   throw new LintError(problems);
+}
+/** A draft file of one head: beside the others, or in the newest stale folder a later plan moved it to. */
+function draftFile(org: string, repo: string, n: string | number, head: string, ext: string): string | undefined {
+  const drafts = join(orgDir(org), 'drafts');
+  if (!existsSync(drafts)) return undefined;
+  const name = `${repo.split('/')[1]}-${n}-${head.slice(0, 12)}.${ext}`;
+  return ['', ...readdirSync(drafts).filter((d) => d.startsWith('stale-')).sort().reverse()].map((d) => join(drafts, d, name)).find((f) => existsSync(f));
 }
 /** The line that ends every comment. A shared bot posts for several people, so there it names whose Sous wrote it. */
 const attributionOf = (config: Config, profile: Profile, bot: Bot | null): string => (bot ? `From ${profile.ghAccount}'s Sous` : config.attribution);
@@ -609,14 +619,14 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     ];
     let removed = 0;
     const clean = (t: string | null): string => {
-      const r = stripHidden(t ?? '');
+      const r = stripHidden(plainBadges(t ?? ''));
       removed += r.removed;
       return r.text.trim();
     };
     // A bot's collapsed machine text (prompts for agents, its own analysis, file lists) is no point about the PR.
     let boilerplate = 0;
     const lean = (c: C): string | null => {
-      if (!c.user?.login.endsWith('[bot]')) return c.body;
+      if (!c.user?.login.endsWith('[bot]') && !hasMarker(c.body)) return c.body;
       const r = dropBotBoilerplate(c.body ?? '');
       boilerplate += r.removed;
       return r.text;
@@ -661,6 +671,13 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const risk = readJson<{ risk?: number }>(`${stem}.plan.json`, {}).risk ?? 0;
     if (existsSync(`${stem}.verified.json`) && !existsSync(`${stem}.lens-breaker2.json`) && (major || risk >= 40)) {
       const problems = [`${major ? 'the verifier kept a major' : `the plan's risk is ${risk}`} and the adversarial round (review.md step 5a) has not run for this head: run it, then post`];
+      logEvent(draft.org, 'lint-refused', { pr: prKey(draft.repo, draft.number), problems });
+      throw new LintError(problems);
+    }
+    // Someone who did not write the comments reads them first: once posted, an unclear one has already cost the author.
+    const check = readJson<{ rewrite?: { id?: string }[] } | null>(`${stem}.check.json`, null);
+    if (existsSync(`${stem}.verified.json`) && draft.findings.length && !Array.isArray(check?.rewrite)) {
+      const problems = [`no draft check at ${stem}.check.json (review.md step 7): run the review-judge on the draft, then post`];
       logEvent(draft.org, 'lint-refused', { pr: prKey(draft.repo, draft.number), problems });
       throw new LintError(problems);
     }
@@ -805,7 +822,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     }
     state.prs[key] = { ...prev, head: draft.head, reviewedAt: new Date().toISOString(), reviewIds: [...prev.reviewIds, reviewId], commentIds: [...prev.commentIds, ...commentIds], ...(reviewedBase ? { mergeBase: reviewedBase } : {}), patchId: move ? undefined : patchId(live) };
     saveState(draft.org, state);
-    logEvent(draft.org, 'reviewed', { pr: key, head: draft.head, event: payload.event ?? 'PENDING', reviewId, findings: keep.map((f) => ({ severity: f.severity, path: f.path, line: f.line, id: f.id, memory: f.memory ?? [] })) });
+    logEvent(draft.org, 'reviewed', { pr: key, head: draft.head, event: payload.event ?? 'PENDING', reviewId, ...(check ? { rewritten: check.rewrite!.length } : {}), findings: keep.map((f) => ({ severity: f.severity, path: f.path, line: f.line, id: f.id, memory: f.memory ?? [] })) });
     await finishCheck(profile, draft.repo, draft.number, draft.head, state.prs[key]!.reviewIds, { comments: commentIds.length, severe, teammateBlock, reviewId });
     print({ pr: key, reviewId, event: payload.event ?? 'PENDING', comments: commentIds.length, dropped, ...(move ? { leftForNext: later.size } : {}) });
     return 0;
@@ -960,7 +977,13 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
         }
       })
       .map((c, i) => c.id ?? `missing-id-${i}`);
-    const verified = JSON.parse(readFileSync(verifiedFile, 'utf8')) as { kept?: { id?: string; merged?: string[]; counterEvidence?: unknown[]; path?: string; line?: number; side?: 'RIGHT' | 'LEFT'; verified?: string }[]; dropped?: { id?: string }[] };
+    const verified = JSON.parse(readFileSync(verifiedFile, 'utf8')) as { kept?: { id?: string; merged?: string[]; counterEvidence?: unknown[]; path?: string; line?: number; side?: 'RIGHT' | 'LEFT'; verified?: string; prTextQuote?: string; prTextAbsent?: string }[]; dropped?: { id?: string }[] };
+    // The verifier never reads the PR text, so code checks what a finding says it holds or lacks: the title and
+    // description only, never a comment below them.
+    const flat = (s: string) => plainBadges(s).replace(/\s+/g, ' ').trim().toLowerCase();
+    const prTextFile = verifiedFile.replace(/\.verified\.json$/, '.pr-text.md');
+    const prWords = existsSync(prTextFile) ? flat(readFileSync(prTextFile, 'utf8').split(/^## (?:Conversation|Review bodies|Inline comments)$/m)[0]!) : '';
+    const prTextMissing = (verified.kept ?? []).filter((k) => (k.prTextQuote && !prWords.includes(flat(k.prTextQuote))) || (k.prTextAbsent && (!prWords || prWords.includes(flat(k.prTextAbsent))))).map((k) => k.id ?? '?');
     // An anchor outside the diff is refused by `sous post` only after the writer ran: catch it here, where the verifier's one resend can fix it.
     const diff = values.diff ? diffFileLines(readFileSync(values.diff, 'utf8')) : null;
     const outsideDiff = diff ? (verified.kept ?? []).filter((k) => k.path && k.line && !diff.get(k.path)?.[k.side ?? 'RIGHT'].has(k.line)).map((k) => `${k.id ?? '?'} ${k.path}:${k.line}`) : [];
@@ -970,10 +993,10 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     // `sous post` quotes only repo files: a context file, PR text or memory path is refused there.
     const outsideRepo = (verified.kept ?? []).flatMap((k) => [...((k as { evidence?: { path?: string }[] }).evidence ?? []), ...((k.counterEvidence ?? []) as { path?: string }[])].filter((q) => q.path && (q.path.startsWith('/') || q.path.startsWith('~') || q.path.includes('.sous/'))).map((q) => `${k.id ?? '?'} ${q.path}`));
     // Listed in `missing` too, so the one resend the review already makes covers them.
-    const missing = [...new Set([...missingDecisions(ids, verified), ...noCounterEvidence, ...[...outsideRepo, ...outsideDiff].map((o) => o.split(' ')[0]!)])];
+    const missing = [...new Set([...missingDecisions(ids, verified), ...noCounterEvidence, ...prTextMissing, ...[...outsideRepo, ...outsideDiff].map((o) => o.split(' ')[0]!)])];
     // Two files with one lens name (round two saved as `breaker`) means one overwrote or shadows the other.
     const duplicateLens = [...new Set(lensNames.filter((l, i) => lensNames.indexOf(l) !== i))];
-    print({ candidates: ids.length, missing, decidedTwice: decidedTwice(ids, verified), noCounterEvidence, outsideRepo, ...(diff ? { outsideDiff } : {}), ...(unshown.length ? { unshown } : {}), invalidJson, missingFile, duplicateLens });
+    print({ candidates: ids.length, missing, decidedTwice: decidedTwice(ids, verified), noCounterEvidence, outsideRepo, prTextMissing, ...(diff ? { outsideDiff } : {}), ...(unshown.length ? { unshown } : {}), invalidJson, missingFile, duplicateLens });
     return missing.length || invalidJson.length || missingFile.length || duplicateLens.length ? 1 : 0;
   },
 
@@ -1186,7 +1209,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       blocking: reviews.filter((r) => pr.reviewIds.includes(r.id) && r.state === 'CHANGES_REQUESTED').map((r) => r.id),
       findings: comments
         .filter((c) => pr.commentIds.includes(c.id) && !c.in_reply_to_id && !pr.replyIds.includes(c.id))
-        .map((c) => ({ id: c.id, path: c.path, line: c.line, outdated: c.line === null, resolved: resolved.has(c.id), sousHasLastWord: sousHasLastWord(comments, pr, c.id), body: c.body.split('\n\n')[0], sous: hasMarker(c.body) })),
+        .map((c) => ({ id: c.id, path: c.path, line: c.line, outdated: c.line === null, resolved: resolved.has(c.id), sousHasLastWord: sousHasLastWord(comments, pr, c.id), body: unheaded(c.body).split('\n\n')[0], sous: hasMarker(c.body) })),
     });
     return 0;
   },
@@ -1280,6 +1303,79 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     }
     await commitMemory(orgDir(org), `replay: ${written} cases from your past reviews`);
     print({ cases: written, dir });
+    return 0;
+  },
+
+  /**
+   * What other reviewers caught that Sous missed: points raised on a commit Sous reviewed, that its lenses had not
+   * been shown, that it did not post, and that the author fixed. Each is printed once, for the learning round, and
+   * saved as a replay case, so the next eval measures it. Reads the PRs Sous reviewed in the last `--days` (7).
+   */
+  async misses(args) {
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { days: { type: 'string' } } });
+    const [org] = positionals;
+    const days = Number(values.days ?? 7);
+    if (!org || !(days > 0)) throw new Error('usage: sous misses <org> [--days 7]');
+    const profile = loadProfile(org);
+    const gh = await ghFor(profile.ghAccount);
+    const me = await whoami(gh);
+    const since = new Date(Date.now() - days * 86_400_000).toISOString();
+    const heads = new Map<string, Map<string, string>>();
+    for (const e of readEvents(org)) {
+      if (e.type !== 'reviewed' || e.at < since || typeof e.pr !== 'string' || typeof e.head !== 'string') continue;
+      heads.set(e.pr, (heads.get(e.pr) ?? new Map<string, string>()).set(e.head, e.at));
+    }
+    const seenFile = join(orgDir(org), 'misses.json');
+    const seen = new Set(readJson<number[]>(seenFile, []));
+    const dir = join(orgDir(org), 'replay', 'cases');
+    const unread: string[] = [];
+    const found = await mapLimit([...heads], 6, async ([key, at]) => {
+      const [repo, n] = key.split('#') as [string, string];
+      try {
+        const comments = await getAll<Raised>(gh, `repos/${repo}/pulls/${n}/comments?per_page=100`);
+        if (!comments.some((c) => at.has(c.original_commit_id) && !c.in_reply_to_id && !seen.has(c.id) && !hasMarker(c.body))) return [];
+        const pull = await get<{ user: { login: string } | null; head: { sha: string }; base: { ref: string } }>(gh, `repos/${repo}/pulls/${n}`);
+        const reviews = new Map<string, Reviewed>();
+        for (const [head, when] of at) {
+          const context = draftFile(org, repo, n, head, 'context.md');
+          const folder = context ? dirname(context) : undefined;
+          const stem = `${repo.split('/')[1]}-${n}-${head.slice(0, 12)}.lens-`;
+          const candidates = folder ? readdirSync(folder).filter((f) => f.startsWith(stem) && f.endsWith('.json')).flatMap((f) => readJson<{ candidates?: { path: string; line: number; claim?: string }[] }>(join(folder, f), {}).candidates ?? []) : [];
+          reviews.set(head, {
+            at: when,
+            context: context ? readFileSync(context, 'utf8') : null,
+            candidates: candidates.map((c) => ({ path: c.path, line: c.line, body: c.claim ?? '' })),
+            // Sous's comments on any head of the PR: a point it made earlier was not missed.
+            posted: comments.filter((c) => hasMarker(c.body) && !c.in_reply_to_id && c.original_line).map((c) => ({ path: c.path, line: c.original_line!, body: unheaded(c.body) })),
+          });
+        }
+        const misses = missed(comments, reviews, pull.user?.login ?? '', (c) => hasMarker(c.body) || seen.has(c.id) || (c.user?.login === me && me !== pull.user?.login));
+        const blob = (path: string, ref: string) => get<{ sha?: string }>(gh, `repos/${repo}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${ref}`).then((r) => r.sha ?? null, () => null);
+        // The same blob means the author's "fixed" changed something else, or nothing.
+        const real = (await Promise.all(misses.map(async (m) => ({ m, changed: (await blob(m.path, m.at)) !== (await blob(m.path, pull.head.sha)) })))).filter((r) => r.changed).map((r) => r.m);
+        return real.map((m) => ({ ...m, repo, number: Number(n), base: pull.base.ref, raised: comments.find((c) => c.id === m.commentId)!.created_at }));
+      } catch (e) {
+        unread.push(`${key}: ${(e as Error).message.split('\n')[0]!.slice(0, 120)}`);
+        return [];
+      }
+    });
+    const all = found.flat();
+    const cases = new Map<string, typeof all>();
+    for (const m of all) {
+      const id = `${m.repo.split('/')[1]}-${m.number}-${m.at.slice(0, 12)}-missed`;
+      cases.set(id, [...(cases.get(id) ?? []), m]);
+    }
+    mkdirSync(dir, { recursive: true });
+    for (const [id, ms] of cases) {
+      const { repo, number, at: head, base } = ms[0]!;
+      const file = join(dir, `${id}.json`);
+      writeJson(file, withMisses(readJson<Case | null>(file, null), { id, org, repo, number, head, base, me }, ms, ms.map((m) => m.raised).sort()[0]!));
+    }
+    print({ misses: all.map((m) => ({ pr: prKey(m.repo, m.number), head: m.at, path: m.path, line: m.line, by: m.by, commentId: m.commentId, lostAt: m.lostAt, point: gist(m.text, 300), reply: gist(m.reply, 200) })), cases: [...cases.keys()], ...(unread.length ? { unread } : {}) });
+    if (all.length) {
+      writeJson(seenFile, [...seen, ...all.map((m) => m.commentId)]);
+      await commitMemory(orgDir(org), `replay: ${all.length} points other reviewers caught`);
+    }
     return 0;
   },
 
@@ -1805,6 +1901,13 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const near = shared ? others.filter((p) => p.base.ref === base).slice(0, 15) : [];
     const siblings = (await mapLimit(near, 6, async (p) => ({ number: p.number, head: p.head.sha, files: (await getAll<{ filename: string }>(gh, `repos/${repo}/pulls/${p.number}/files?per_page=100`).catch(() => [])).map((f) => f.filename).filter((f) => f.startsWith(`${shared}/`) && !paths.includes(f)) }))).filter((p) => p.files.length).slice(0, 10);
     const parent = others.find((p) => p.head.ref === base);
+    const above: Pull[] = [];
+    for (let refs = [pull.head.ref]; refs.length; ) {
+      const next = others.filter((p) => refs.includes(p.base.ref) && !above.includes(p));
+      above.push(...next);
+      refs = next.map((p) => p.head.ref);
+    }
+    const tops = above.filter((p) => !above.some((q) => q.base.ref === p.head.ref));
 
     // Rule files as the base has them, copied out so every lens opens the same ones without git.
     const rulesDir = `${stem}.rules`;
@@ -1860,20 +1963,24 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       return { name, inRepo, elsewhere: i >= 5 ? 'not established' : `${hits.length ? `a match for one of these names in ${[...new Set(hits)].join(', ')}` : 'no match'}${failed ? '; the search did not finish, so not established' : ''}` };
     }));
 
+    // What the last review checked and dropped is on no thread, so a lens would raise it again.
+    const lastFile = values.since ? draftFile(org, repo, n, values.since, 'verified.json') : undefined;
+    const droppedBefore = lastFile ? (readJson<{ dropped?: { claim?: string; why?: string }[] }>(lastFile, {}).dropped ?? []).filter((d) => d.claim) : [];
+
     const questionsFile = join(orgDir(org), 'questions.md');
     const contextFile = `${stem}.context.md`;
     writeFileSync(contextFile, renderContext({
       repo, number: Number(n), head, title: stripHidden(pull.title).text, base, headRef: pull.head.ref, prText, checkout, ...(values.since ? { since: values.since } : {}), plan: planned, added,
-      stacked: { ...(parent ? { parent: { number: parent.number, head: parent.head.sha } } : {}), children: others.filter((p) => p.base.ref === pull.head.ref).map((p) => ({ number: p.number, ref: p.head.ref, head: p.head.sha })), siblings },
-      comments: comments.filter(shown), threads, reviews: reviews.filter(shown), conversation: conversation.filter(shown), author: pull.user?.login ?? 'ghost', checks: checks?.map((x) => ({ name: x.name, conclusion: x.conclusion ?? x.status })) ?? null, ciLogs, screenshots, rules,
+      stacked: { ...(parent ? { parent: { number: parent.number, head: parent.head.sha } } : {}), children: others.filter((p) => p.base.ref === pull.head.ref).map((p) => ({ number: p.number, ref: p.head.ref, head: p.head.sha })), above: above.map((p) => p.number), tops: tops.map((p) => ({ number: p.number, head: p.head.sha })), siblings },
+      comments: comments.filter(shown), threads, reviews: reviews.filter(shown), conversation: conversation.filter(shown), droppedBefore, author: pull.user?.login ?? 'ghost', checks: checks?.map((x) => ({ name: x.name, conclusion: x.conclusion ?? x.status })) ?? null, ciLogs, screenshots, rules,
       // Best match first. No scoped rule is dropped, but past the first 40 each is one line; its `at` says where the rest is.
-      memory: memory.map((m, i) => ({ at: m.at, trust: m.trust, text: trimBullet(m.text, i < 40 ? 700 : 140) })),
+      memory: memory.map((m, i) => ({ at: m.at, trust: m.trust, text: trimBullet(m.text, i < 40 ? 700 : 320) })),
       questions: existsSync(questionsFile) ? openQuestions(readFileSync(questionsFile, 'utf8')) : [],
       unowned: owned.unowned, skills, links: [...linked.saved.map((l) => `${l.link}, saved at ${l.file}`), ...linked.skipped.map((l) => `${l.link}, not saved: ${l.why}`)], uses,
     }));
     print({
       contextFile, prText, tree: checkout.tree, diffFile: checkout.diffFile, ...(checkout.sinceDiffFile ? { sinceDiffFile: checkout.sinceDiffFile } : {}), draftStem: stem,
-      risk: planned.risk, lenses: planned.lenses, ...(planned.light ? { light: true, fullLenses: planned.fullLenses } : {}), missedPass: planned.missedPass, filesRead: planned.order.length - planned.capped.length, filesTotal: planned.order.length, capped: planned.capped.slice(0, 10),
+      risk: planned.risk, lenses: planned.lenses, ...(planned.light ? { light: true, fullLenses: planned.fullLenses } : {}), missedPass: planned.missedPass, secondPass: planned.secondPass, filesRead: planned.order.length - planned.capped.length, filesTotal: planned.order.length, capped: planned.capped.slice(0, 10),
     });
     return 0;
   },

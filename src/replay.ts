@@ -5,7 +5,8 @@ export interface Gold {
   path: string;
   line: number;
   text: string;
-  source: 'inline' | 'ai-review';
+  /** `missed`: another reviewer raised it on a commit Sous reviewed, and the author fixed it. */
+  source: 'inline' | 'ai-review' | 'missed';
 }
 
 /** A past PR at the commit you reviewed, with what you said about it. */

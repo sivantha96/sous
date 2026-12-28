@@ -41,7 +41,8 @@ Only the engine lives here. Everything Sous learns lives in `~/.sous` on your ma
 
 - A review never approves: `APPROVE` is not a value the review type can hold, and `postReview` refuses it at run time. The only approval comes from `settle` in `src/approvals.ts`, decided from every person's check by code, never by the model.
 - Requests changes for any critical or major finding; minors and nits only comment.
-- Every comment opens with its severity: **[CRITICAL]**, **[HIGH]** (major), **[MEDIUM]** (minor) or **[MINOR]** (nit, suggestion). `sous post` adds the label; the writer never does.
+- Every comment opens with a severity badge, CRITICAL, HIGH (major), MEDIUM (minor) or MINOR (nit, suggestion), and a short title, and its fix is folded. The review body stays empty unless there is a point about the PR itself or part of it was not read. `src/comment.ts` draws all of it from the images in `assets/severity/`; the writer only supplies words.
+- A draft with findings posts only after the review-judge has read it. It sends back a comment that is unclear, or that says more than its quotes show, for one rewrite. It can't drop one.
 - A one-click suggestion replaces exactly the lines it quotes from the diff, 10 at most, and adds no link, secret or invisible character. Otherwise `sous post` refuses it.
 - Paused orgs and orgs in draft mode get pending reviews.
 - Dismisses only its own reviews: posted by your account or the org's bot, carrying the Sous marker, and recorded in state.

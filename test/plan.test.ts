@@ -112,7 +112,28 @@ test('a plan gets the two plan lenses, which replace the code lenses when the PR
   const mixed = plan([doc, { filename: 'src/a.ts', additions: 5, deletions: 0 }], opts).lenses;
   assert.ok(mixed.includes('plan-build') && mixed.includes('correctness'));
   assert.ok(!plan([{ filename: 'docs/guide.md', additions: 5, deletions: 0 }], opts).lenses.includes('plan-build'));
-  assert.ok(plan([{ ...doc, additions: 3 }], { ...opts, incremental: true }).lenses.includes('plan-behaviour'), 'a small push to a plan keeps them');
+  const push = (additions: number) => plan([{ ...doc, additions }], { ...opts, incremental: true });
+  assert.ok(push(16).lenses.includes('plan-behaviour'), 'a push of more than 15 plan lines keeps them');
+  assert.deepEqual(push(3).lenses, ['light'], 'a few plan lines get one reader');
+  assert.ok(push(3).fullLenses!.includes('plan-behaviour'), 'who can still ask for the full set');
+  const beside = plan([{ ...doc, additions: 2 }, { filename: 'src/a.ts', additions: 300, deletions: 0 }], opts).lenses;
+  assert.ok(!beside.includes('plan-build') && beside.includes('docs-and-decisions'), 'two plan lines beside a code change are a doc edit');
+});
+
+test('a risky change runs its two bug finders twice; a quiet one runs each lens once', () => {
+  const opts = { stacked: true, orgRules: true };
+  assert.deepEqual(plan([f('services/api/src/db/migrations/0003.sql', 40), f('services/api/src/payments/charge.ts', 300)], opts).secondPass, ['correctness', 'breaker']);
+  assert.deepEqual(plan([f('src/utils/format.ts', 5)], opts).secondPass, []);
+});
+
+test('a fixture never raises risk by its name, and a schema snapshot never counts as the change', () => {
+  const opts = { stacked: false, orgRules: false };
+  assert.ok(!plan([f('src/a.ts', 200), f('src/__fixtures__/payments/auth.json', 200)], opts).drivers.includes('auth, tenancy or money'));
+  const schema = [f('packages/db/src/orders.tables.ts', 6), f('packages/db/migrations/0004_x/migration.sql', 3)];
+  const small = plan([...schema, f('packages/db/migrations/0004_x/snapshot.json', 9000)], opts);
+  assert.ok(small.risk < 40, String(small.risk));
+  assert.equal(small.order.at(-1), 'packages/db/migrations/0004_x/snapshot.json');
+  assert.equal(small.risk, plan(schema, opts).risk, 'the snapshot adds nothing');
 });
 
 test('sections the PR text calls none are relayed by label only', () => {

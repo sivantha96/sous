@@ -1,12 +1,10 @@
+import { LABEL } from './comment.ts';
 import { INVISIBLE } from './hidden.ts';
 import { findSecrets } from './published.ts';
 
 /** `suggestion` is the lowest tier: kept in eval drafts, posted only when the org turns it on. */
 export type Severity = 'critical' | 'major' | 'minor' | 'nit' | 'suggestion';
 
-/** The label `sous post` puts at the start of every comment, so the author sees how much each one matters. */
-export const LABEL: Record<Severity, 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'MINOR'> = { critical: 'CRITICAL', major: 'HIGH', minor: 'MEDIUM', nit: 'MINOR', suggestion: 'MINOR' };
-export const labelled = (severity: Severity, text: string): string => `**[${LABEL[severity]}]** ${text}`;
 export type Side = 'RIGHT' | 'LEFT';
 
 /** Exact text at a cited line: checked against the head (RIGHT) or the base (LEFT) before posting. */
@@ -23,6 +21,8 @@ export interface Finding {
   line: number;
   /** First line when the issue spans a block ending at `line`, on the same side and in the same hunk. */
   startLine?: number;
+  /** The point in a few words: the bold line next to the severity badge. */
+  title?: string;
   body: string;
   /** Only when the author needs a specific fix, or there is one solid solution. Otherwise name the issue and let them solve it. */
   fix?: string;
@@ -68,11 +68,14 @@ export function lintText(text: string): string[] {
   return [...BANNED.filter(([re, what]) => re.test(what === 'emoji' ? text : prose)).map(([, what]) => what), ...invisible, ...findSecrets(text).map((s) => `${s} in text: cite where it is, never the value`)];
 }
 
+const MAX_TITLE = 80;
+
 export function lintFinding(f: Finding): string[] {
-  const problems = lintText(`${f.body}\n${f.fix ?? ''}`);
+  const problems = lintText(`${f.title ?? ''}\n${f.body}\n${f.fix ?? ''}`);
+  if (f.title !== undefined && (f.title.length > MAX_TITLE || /[\n<>*]/.test(f.title))) problems.push(`title must be one plain line of ${MAX_TITLE} characters at most, with no markup but backticks`);
   if (/^#{1,6}\s/m.test(f.body)) problems.push('heading in an inline comment');
   if (!(f.severity in LABEL)) problems.push(`unknown severity "${String(f.severity)}": one of ${Object.keys(LABEL).join(', ')}`);
-  if (/^\W*(critical|high|medium|minor|major|low)\b\W*[:\]*]/i.test(f.body.trim())) problems.push('severity label written in the body; `sous post` adds it');
+  if ([f.body, f.title ?? ''].some((t) => /^\W*(critical|high|medium|minor|major|low)\b\W*[:\]*]/i.test(t.trim()))) problems.push('severity label written in the body or title; `sous post` adds it');
   if (!f.path || !Number.isInteger(f.line) || f.line < 1) problems.push('finding has no file and line');
   return problems;
 }

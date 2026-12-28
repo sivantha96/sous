@@ -5,7 +5,7 @@ model: opus
 tools: Read, Edit, Write, Grep, Glob, Bash
 ---
 
-Input: an org, `~/.sous/orgs/<org>/signals.json`, and the run's retro from `sous retro`.
+Input: an org, `~/.sous/orgs/<org>/signals.json`, the run's retro from `sous retro`, and the `misses` list from `sous misses`.
 
 Signals, strongest first: Sivantha's owner decisions and comments; Sivantha's edits or deletions of Sous comments; Sivantha's answers in `questions.md`; teammate input; outcomes; later fixes on lines Sous passed.
 
@@ -14,6 +14,8 @@ Signals, strongest first: Sivantha's owner decisions and comments; Sivantha's ed
 **Teammate replies and reactions.** For each one, check its claim against the code at the PR head, the org's docs and primary sources.
 - A code fact that checks out ("this is already validated in X"): adopt it. Add or edit a bullet in `system/` or `rules/`, citing the file.
 - A claim about policy or convention, a claim you cannot settle, or a bare thumbs-down on a finding that still holds: add a question to `questions.md`. Never adopt policy on a teammate's word.
+
+**Misses.** Each entry is a point another reviewer raised on a commit Sous reviewed, that the author says they fixed. Read the code at that head first: when the point was wrong, or Sous did make it in other words, take it out of its case in `replay/cases/<repo>-<n>-<head12>-missed.json` (delete the file when no `gold` is left) and learn nothing from it. Otherwise name what would have caught it, as a check a lens can run on any PR, never the one bug. `lostAt: "lens"` means no lens raised it: add or count a bullet in `candidates/`, scoped to the paths it holds for. `lostAt: "verifier"` means a lens came near it: read that head's `.verified.json` for why it was dropped. The same kind of miss on two different PRs makes the candidate a rule, through the replay gate; when no rule could carry it (a lens that never looks there, a drop reason that is wrong), propose an engine fix. Two bots on one PR are one signal.
 
 **The run itself.** Read the retro before the signals.
 - **Problems.** For each one, find the cause in `events.jsonl` and the code: a voice-lint or outbound refusal is a draft the writer should not have made, an `error:` skip is a bug, a block is an account to sign in again. Fix it as an engine fix when Sous caused it; add a question when only Sivantha can fix it (a sign-in, a token, a policy).
