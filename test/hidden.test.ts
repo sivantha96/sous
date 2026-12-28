@@ -40,6 +40,8 @@ test('words GitHub shows only on hover or not at all are removed; code and visib
   for (const [from, to] of [
     ['![HIDDEN](https://x/y.png)', '![](https://x/y.png)'],
     ['![HIDDEN][ref]', '![][ref]'],
+    ['![HIDDEN ![HIDDEN](u)', '![](u)'],
+    ['![shown] ![HIDDEN\nHIDDEN](u)', '![shown] ![](u)'],
     ['[docs](https://x/y "HIDDEN")', '[docs](https://x/y)'],
     ['[//]: # (HIDDEN)', '[//]: #'],
     ['<img alt="HIDDEN > x" width="3" src="y">', '<img width="3" src="y">'],

@@ -13,7 +13,7 @@ function prRepo(c: ReturnType<typeof cli>) {
   const up = join(c.home, 'upstream');
   mkdirSync(up);
   const git = (...a: string[]) => {
-    const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd: up, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' } });
+    const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd: up, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
     return r.stdout.trim();
   };
   const write = (file: string, text: string) => writeFileSync(join(up, file), text);
