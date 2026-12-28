@@ -20,7 +20,8 @@ const stripUnshown = (text: string): string =>
       i % 2 === 1
         ? part
         : part
-            .replace(/!\[[^\]]*\](?=[([])/g, '![]')
+            // Cut at each `]` first: matching from every `![` takes seconds on a body that is full of them.
+            .replace(/[^\]]+(?:\](?=[([]))?/g, (piece) => (piece.endsWith(']') ? piece.replace(/!\[[\s\S]*/, '![]') : piece))
             .replace(/(\]\([^()\s]+)\s+(?:"[^"]*"|'[^']*')\s*\)/g, '$1)')
             .replace(/^( {0,3}\[[^\]\n]+\]:[ \t]*\S+)[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\))[ \t]*$/gm, '$1')
             .replace(HTML_TAG, (tag) => tag.replace(HIDDEN_ATTRIBUTE, '')),
