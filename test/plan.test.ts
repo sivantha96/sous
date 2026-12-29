@@ -165,3 +165,11 @@ test('a small, low-risk change gets one light lens, and names the full set it ma
   assert.equal(deep([row('src/a.ts', 2)], { carried: ['src/a.ts'] }), false, 'a file never read before');
   assert.equal(deep([row('src/auth/session.ts', 2)], { incremental: true }), true, 'a small push to a PR already read in full');
 });
+
+test('a checklist loads only for its file types, for a lens that runs', async () => {
+  const { checklists } = await import('../src/plan.ts');
+  assert.deepEqual(checklists(['src/a.ts', 'docs/.github.md'], ['correctness', 'security']), []);
+  assert.deepEqual(checklists(['.github/workflows/ci.yml', 'db/migrations/1_a.sql'], ['correctness', 'security']), [{ name: 'github-workflows', lens: 'security' }, { name: 'sql', lens: 'correctness' }]);
+  assert.deepEqual(checklists(['x/action.yaml'], ['correctness', 'pr-hygiene']), [{ name: 'github-workflows', lens: 'correctness' }]);
+  assert.deepEqual(checklists(['q.sql'], ['light']), [{ name: 'sql', lens: 'light' }]);
+});

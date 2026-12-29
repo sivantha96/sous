@@ -95,3 +95,16 @@ test('a scope that names its repo matches by path in that repo, and never loads 
   assert.deepEqual(at('docs/decisions/a.md', 'o/r'), [1, 2, 4]);
   assert.deepEqual(at('services/api/src/a.ts', 'o/other'), [3, 5]);
 });
+
+test('a rule loads when the PR changes the file it cites, though its scope is elsewhere', async () => {
+  const { parseBullets, searchMemory } = await import('../src/memory.ts');
+  const b = parseBullets('rules/a.md', '- [scope: docs/**] amounts are whole cents (cite: o/r:src/money.ts@abcdef1)');
+  assert.deepEqual(searchMemory(b, ['src/money.ts'], [], 0, 'o/r').map((h) => h.matchedBy), [['cites']]);
+  assert.deepEqual(searchMemory(b, ['src/money.ts'], [], 40, 'o/other'), [], 'another repo has its own src/money.ts');
+});
+
+test('namesPr finds the PR a rule was learned from, and no other', async () => {
+  const { namesPr } = await import('../src/memory.ts');
+  for (const t of ['(source: r#12 comment)', 'o/r#12', 'see #12.', 'O/R#12']) assert.ok(namesPr(t, 'o/r', 12), t);
+  for (const t of ['r#123', 'other#12', 'o/other#12', 'r 12']) assert.ok(!namesPr(t, 'o/r', 12), t);
+});

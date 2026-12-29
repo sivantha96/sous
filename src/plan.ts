@@ -37,6 +37,21 @@ export const MAX_FILES = 40;
 /** Changed lines outside tests past which a review is skipped; a guess, the largest PR reviewed in full was far smaller. */
 export const MAX_REVIEW_LINES = 20_000;
 
+/**
+ * The file-type checklists (`prompts/checks/<name>.md`) a change needs, each with the lens that reads it: the first of
+ * its readers this review runs. No matching file, no checklist, so nobody reads rules for files that aren't there.
+ */
+export function checklists(paths: string[], lenses: string[]): { name: string; lens: string }[] {
+  const wanted = [
+    { name: 'github-workflows', files: /(^|\/)\.github\/(workflows|actions)\/.+\.ya?ml$|(^|\/)action\.ya?ml$/, readers: ['security', 'correctness', 'light'] },
+    { name: 'sql', files: /\.sql$|(^|\/)migrations\/.+\.(sql|ts|js|py|rb)$/, readers: ['correctness', 'light'] },
+  ];
+  return wanted.flatMap(({ name, files, readers }) => {
+    const lens = readers.find((r) => lenses.includes(r));
+    return lens && paths.some((p) => files.test(p)) ? [{ name, lens }] : [];
+  });
+}
+
 /** Matched on whole path segments, never substrings: `token` must not match `tokenizer`. */
 const TRIGGERS: { name: string; segments: RegExp; lenses: string[]; weight: number }[] = [
   { name: 'database or migrations', segments: /^(migrations?|seeders?|db|sql|schema|drizzle|prisma)$/, lenses: ['specs-and-safety', 'security'], weight: 25 },

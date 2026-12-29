@@ -66,6 +66,10 @@ export function parseBullets(file: string, content: string): Bullet[] {
   });
 }
 
+/** Whether a text names this PR (`repo#12`, `owner/repo#12`, or a bare `#12`): a rule learned from a PR holds its answers. */
+export const namesPr = (text: string, repo: string, n: number | string): boolean =>
+  [...text.matchAll(/(?:(?:[\w.-]+\/)?([\w.-]+))?#(\d+)\b/g)].some((m) => m[2] === String(n) && (!m[1] || m[1].toLowerCase() === repo.split('/')[1]!.toLowerCase()));
+
 /** `a{b,c}d` as `abd` and `acd`, which the matching below reads one by one. */
 const expand = (glob: string): string[] => {
   const m = /^([^{]*)\{([^{}]*)\}(.*)$/.exec(glob);
@@ -102,8 +106,8 @@ export interface Hit {
 }
 
 /**
- * Bullets for a PR: scope matches score 2, each distinct term found scores 1. Highest first.
- * `limit` caps the list, but a bullet scoped to paths the PR touches (not `all`) is never cut:
+ * Bullets for a PR: a scope that matches or a cited file the PR changes scores 2, each distinct term found scores 1. Highest first.
+ * `limit` caps the list, but a bullet scoped to paths the PR touches (not `all`), or that cites one, is never cut:
  * otherwise the many `all` rules push a narrowly scoped owner decision off the end.
  */
 export function searchMemory(bullets: Bullet[], paths: string[], terms: string[], limit = 40, repo?: string): Hit[] {
@@ -117,6 +121,11 @@ export function searchMemory(bullets: Bullet[], paths: string[], terms: string[]
       score += 2;
       matchedBy.push('scope');
     }
+    // The rule rests on this file: when the file changes, the rule may be broken, or no longer true.
+    if (matchedBy.length === 0 && b.cites.some((c) => paths.includes(c.path) && (!c.repo || !repo || c.repo.toLowerCase() === repo.toLowerCase()))) {
+      score += 2;
+      matchedBy.push('cites');
+    }
     const lower = b.raw.toLowerCase();
     for (const t of terms) {
       if (lower.includes(t.toLowerCase())) {
@@ -128,7 +137,7 @@ export function searchMemory(bullets: Bullet[], paths: string[], terms: string[]
   }
   const rank = (h: Hit): number => (h.bullet.trust === 'lead' ? 0 : 1);
   const sorted = hits.sort((a, b) => b.score - a.score || rank(a) - rank(b) || a.bullet.file.localeCompare(b.bullet.file) || a.bullet.line - b.bullet.line);
-  const scoped = (h: Hit): boolean => h.matchedBy[0] === 'scope' && !h.bullet.scope.includes('all');
+  const scoped = (h: Hit): boolean => h.matchedBy[0] === 'cites' || (h.matchedBy[0] === 'scope' && !h.bullet.scope.includes('all'));
   return sorted.filter((h, i) => i < limit || scoped(h));
 }
 

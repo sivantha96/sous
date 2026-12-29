@@ -305,3 +305,66 @@ test('LFS files stay pointers: no filter runs on a checkout, whatever the global
   assert.equal(readFileSync(join(r.json().tree, 'a.bin'), 'utf8'), pointer);
   assert.ok(!existsSync(ran));
 });
+
+test('a replay checks out the base as it was at the cutoff, or at a benchmark\'s commit, and it survives a prune', () => {
+  const c = cli();
+  const p = prRepo(c);
+  const clone = join(c.home, 'cache', 'o', 'r');
+  const git = (...a: string[]) => spawnSync('git', a, { cwd: clone, encoding: 'utf8' }).stdout.trim();
+  const then = git('rev-parse', 'origin/main');
+  const before = new Date(Date.now() + 60_000).toISOString();
+  process.env.GIT_COMMITTER_DATE = new Date(Date.now() + 120_000).toISOString();
+  p.commit('main', 'a rule written after the review', { 'AGENTS.md': 'the answer\n' });
+  delete process.env.GIT_COMMITTER_DATE;
+  const replay = (base: string, ...more: string[]) => c.run(['checkout', 'o', 'o/r', '1', p.first, base, '--replay', ...more], {});
+  const old = replay('main', '--before', before);
+  assert.equal(old.code, 0, old.err);
+  assert.equal(git('rev-parse', old.json().baseRef), then);
+  assert.deepEqual(old.json().baseConventions, []);
+  assert.deepEqual(old.json().files.map((f: { path: string }) => f.path), ['a.ts', 'x.md']);
+  git('fetch', '-q', '--prune', 'origin');
+  assert.equal(git('rev-parse', old.json().baseRef), then);
+  assert.equal(git('rev-parse', replay(then).json().baseRef), then);
+  assert.deepEqual(replay('main').json().baseConventions, ['AGENTS.md'], 'with no cutoff, the base of today');
+});
+
+test('a replay\'s context holds none of what came after the cutoff, and a live review names the knowledge base file', () => {
+  const c = cli();
+  const p = prRepo(c);
+  writeFileSync(join(c.orgDir, 'profile.json'), JSON.stringify({ org: 'o', ghAccount: 'me', postingMode: 'post', knowledgeGraph: { mcp: 'kb' } }));
+  mkdirSync(join(c.orgDir, 'rules'));
+  writeFileSync(join(c.orgDir, 'rules', 'seed.md'), '- [scope: a.ts] LEAK-memory (source: r#1 comment)\n- [scope: a.ts] KEPT-rule (source: r#2 comment)\n');
+  const before = '2026-01-02T00:00:00Z';
+  const early = '2026-01-01T00:00:00Z';
+  const late = '2026-01-03T00:00:00Z';
+  const bot = { login: 'bot[bot]' };
+  const routes = {
+    'repos/o/r/pulls/1': { number: 1, title: 'LEAK-title', body: 'LEAK-body', state: 'open', merged_at: null, user: { login: 'dev' }, labels: [], base: { ref: 'main' }, head: { ref: 'pr', sha: p.first, repo: { default_branch: 'main' } } },
+    'repos/o/r/pulls/1/files': [{ filename: 'a.ts', additions: 1, deletions: 1, patch: '@@ -1 +1 @@\n-a\n+b' }],
+    'repos/o/r/pulls/1/comments': [
+      { id: 5, user: bot, path: 'a.ts', line: 2, body: 'KEPT-comment said early enough', created_at: early, updated_at: early },
+      { id: 6, user: bot, path: 'a.ts', line: 2, body: 'LEAK-edited later', created_at: early, updated_at: late },
+      { id: 7, user: { login: 'me' }, path: 'a.ts', line: 2, body: 'LEAK-answer', created_at: early, updated_at: early },
+    ],
+    'repos/o/r/pulls/1/reviews': [],
+    'repos/o/r/issues/1/comments': [],
+    'repos/o/r/issues/1/events': [{ event: 'renamed', created_at: late, rename: { from: 'KEPT-title' } }],
+    [`repos/o/r/commits/${p.first}/check-runs`]: { check_runs: [] },
+    'repos/o/r/pulls': [],
+    'repos/o/r': { private: true },
+    graphql: { data: { repository: { pullRequest: { userContentEdits: { nodes: [{ editedAt: late, diff: 'LEAK-body' }, { editedAt: early, diff: 'KEPT-body' }] }, reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ id: 'T', isResolved: true, isOutdated: false, comments: { nodes: [{ databaseId: 5 }] } }] } } } } },
+    user: { login: 'me' },
+  };
+  const r = c.run(['prepare', 'o', 'o/r', '1', p.first, 'main', '--replay', '--before', before, '--exclude', 'me'], routes);
+  assert.equal(r.code, 0, r.err);
+  const seen = readFileSync(r.json().contextFile, 'utf8') + readFileSync(r.json().prText, 'utf8');
+  assert.deepEqual([...new Set(seen.match(/LEAK-\w+/g))], []);
+  assert.deepEqual([...new Set(seen.match(/KEPT-\w+/g))].sort(), ['KEPT-body', 'KEPT-comment', 'KEPT-rule', 'KEPT-title']);
+  assert.match(seen, /\[5\] bot\[bot\] on a\.ts:2 \(open\)/, 'resolved later says the point was right');
+  assert.match(seen, /- Base: main\./);
+  assert.equal(r.json().graph, undefined, 'the knowledge base knows what came later');
+  const live = c.run(['prepare', 'o', 'o/r', '1', p.first, 'main'], routes);
+  assert.equal(live.code, 0, live.err);
+  assert.deepEqual([live.json().graph.mcp, live.json().graph.repo, live.json().graph.paths], ['kb', 'r', ['a.ts']]);
+  assert.ok(readFileSync(live.json().contextFile, 'utf8').includes(live.json().graph.file));
+});
