@@ -37,8 +37,8 @@ Run each as `./bin/sous <command>` from this repo. You need only a few by hand: 
 | `sous head` | A PR's head and base shas and its state, and none of its text: the one PR read a reviewer that never sees the PR's words may make |
 | `sous replay build` | Builds replay cases from your past reviews in an org |
 | `sous misses <org>` | Points another reviewer raised on a commit Sous reviewed, that Sous did not make and the author fixed. Prints each once for the learning round, with whether the lenses or the verifier lost it, and saves it as a replay case. `--days` sets how far back it looks (7). No model tokens |
-| `sous evalrun` | Starts an eval: one run folder per repeat with the cases, engine commit, prompt hash and memory commit; refuses past the daily budget (`evalBudgetPerDay`) |
-| `sous evalleft` | Eval runs that were cut off and what each case still needs; `stale` when the prompts have changed since |
+| `sous evalrun` | Starts an eval: one run folder per repeat with the cases, engine commit, prompt hash and memory commit; refuses past the daily budget (`evalBudgetPerDay`), and without `--yes`, naming the tokens it would take, so you agree first |
+| `sous evalleft` | Eval runs that were cut off, what each case still needs and about what finishing costs; `stale` when the prompts have changed since |
 | `sous score` | Scores eval runs: every listed case counts (a missing draft scores zero), repeats are averaged and compared with the last accepted score of the same cases, and each case shows points lenses came near against points kept; `--gate` fails on a drop, `--accept` sets the baseline and refuses an unfinished run |
 | `sous bench import` | Turns a benchmark file you supply (Sous's own shape, or AACR-Bench's `dataset.json`) into cases in a separate `bench` org |
 | `sous tokens` | Token use and running time per subagent and model for a session, from Claude Code transcripts; `--org` logs it |

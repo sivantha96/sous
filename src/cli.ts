@@ -165,6 +165,11 @@ function promptsHash(here: string): string {
   return hash.digest('hex').slice(0, 16);
 }
 
+/** What an eval costs, said before it starts. shortcut: one average, from three plan PRs on 2026-12-29 (2.6 to 3 million each); use `sous tokens` figures when cases differ a lot. */
+function evalCost(caseRuns: number): string {
+  return `${caseRuns} case-runs take about ${caseRuns * 3} million tokens, more for PRs with code.`;
+}
+
 /** The cases of a run folder that are not finished. A case the verifier kept nothing in has no draft to write or judge. */
 function runLeft(runDir: string, cases: string[]): { id: string; needs: string[] }[] {
   const none = cases.filter((id) => readJson<{ kept?: unknown[] }>(join(runDir, `${id}.verified.json`), {}).kept?.length === 0);
@@ -1056,7 +1061,9 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     // The verifier never reads the PR text, so code checks what a finding says it holds or lacks: the title and
     // description only, never a comment below them.
     const flat = (s: string) => plainBadges(s).replace(/\s+/g, ' ').trim().toLowerCase();
-    const prTextFile = verifiedFile.replace(/\.verified\.json$/, '.pr-text.md');
+    const beside = verifiedFile.replace(/\.verified\.json$/, '.pr-text.md');
+    // An eval's verified file sits in <org>/replay/runs/<run>/, but `sous prepare` wrote the PR text to <org>/drafts/.
+    const prTextFile = existsSync(beside) ? beside : join(dirname(resolve(verifiedFile)), '../../../drafts', basename(beside));
     const prWords = existsSync(prTextFile) ? flat(readFileSync(prTextFile, 'utf8').split(/^## (?:Conversation|Review bodies|Inline comments)$/m)[0]!) : '';
     const prTextMissing = (verified.kept ?? []).filter((k) => (k.prTextQuote && !prWords.includes(flat(k.prTextQuote))) || (k.prTextAbsent && (!prWords || prWords.includes(flat(k.prTextAbsent))))).map((k) => k.id ?? '?');
     // An anchor outside the diff is refused by `sous post` only after the writer ran: catch it here, where the verifier's one resend can fix it.
@@ -1508,19 +1515,20 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     print((existsSync(dir) ? readdirSync(dir).sort() : []).flatMap((d) => {
       const meta = readJson<{ label?: string; cases?: string[]; prompts?: string; replay?: number }>(join(dir, d, 'run.json'), {});
       const left = meta.cases ? runLeft(join(dir, d), meta.cases) : [];
-      return left.length ? [{ runDir: join(dir, d), label: meta.label, stale: meta.prompts !== now || meta.replay !== REPLAY_VERSION, left }] : [];
+      return left.length ? [{ runDir: join(dir, d), label: meta.label, cost: `up to: ${evalCost(left.length)} Ask the user before finishing it.`, stale: meta.prompts !== now || meta.replay !== REPLAY_VERSION, left }] : [];
     }));
     return 0;
   },
 
   /**
    * Starts an eval: one run folder per repeat, each with run.json (the cases, the engine commit, a
-   * hash of the prompts and agents, the memory commit). Refuses when the day's eval budget is spent.
+   * hash of the prompts and agents, the memory commit). Refuses when the day's eval budget is spent,
+   * and without --yes, so nobody pays for one before hearing what it costs.
    */
   async evalrun(args) {
-    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { cases: { type: 'string' }, repeat: { type: 'string' } } });
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { cases: { type: 'string' }, repeat: { type: 'string' }, yes: { type: 'boolean' } } });
     const [org, label] = positionals;
-    if (!org || !label || !values.cases) throw new Error('usage: sous evalrun <org> <label> --cases a,b,c [--repeat 3]');
+    if (!org || !label || !values.cases) throw new Error('usage: sous evalrun <org> <label> --cases a,b,c [--repeat 3] [--yes]');
     const cases = values.cases.split(',').filter(Boolean);
     const repeat = Number(values.repeat ?? 3);
     const config = loadConfig();
@@ -1529,6 +1537,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const usedToday = (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean) : []).map((l) => JSON.parse(l) as { at: string; type: string; caseRuns?: number }).filter((e) => e.type === 'eval-started' && e.at.startsWith(today)).reduce((n, e) => n + (e.caseRuns ?? 0), 0);
     const want = cases.length * repeat;
     if (usedToday + want > config.evalBudgetPerDay) throw new Error(`eval budget: ${usedToday} of ${config.evalBudgetPerDay} case-runs used today; this needs ${want}. Raise evalBudgetPerDay in config.json or wait until tomorrow.`);
+    if (!values.yes) throw new Error(`${evalCost(want)} Ask the user first, naming that number, and offer fewer cases or --repeat 1 for a rough check. Add --yes only after they agree. With no user to ask (a scheduled run), don't start it: hold the change and add a question.`);
     const here = join(import.meta.dirname, '..');
     const engine = (await run('git', ['rev-parse', 'HEAD'], { cwd: here })).stdout.trim();
     const memory = (await run('git', ['rev-parse', 'HEAD'], { cwd: orgDir(org) }).catch(() => ({ stdout: 'none' }))).stdout.trim();
