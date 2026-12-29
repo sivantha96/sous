@@ -21,12 +21,13 @@ Run each as `./bin/sous <command>` from this repo. You need only a few by hand: 
 | `sous prepare` | Everything a review needs before its first subagent, in one call: checkout, plan, linked code, the PR's words and the context file the lenses read (points already raised, CI, base-branch rules, matching decisions and memory, sibling PRs, who uses what changed). No model tokens |
 | `sous noise` | Prints which paths are lockfiles or generated output |
 | `sous plan` | Risk score, drivers, lenses (the `breaker` attacker past the core tier, two plan lenses for plans and specs, one `light` lens for a small low-risk change), the missed pass, the lenses a risky PR runs twice (`secondPass`), file order, and whether the description says how the change was tested (no model call) |
-| `sous memory` | Memory bullets for a PR, by scope and by the names the diff touches, ranked; `sous memory hits <org>` shows when each bullet last drove a posted finding |
+| `sous memory` | Memory bullets for a PR, by scope, by the changed files they cite and by the names the diff touches, ranked; `sous memory hits <org>` shows when each bullet last drove a posted finding |
 | `sous facts` | Checks cited facts against the repo: stale (file changed since the pinned commit) or gone; `--pin` records commits, `--retire` removes facts whose files are gone |
 | `sous links` | Freezes code the PR body and linked issues point to, pinned to a commit; never copies private code into a public repo review |
 | `sous post` | The only way a review leaves the machine. Adopts an earlier post on the same head; checks every anchor, evidence and counter-evidence quote against the real files (moving a miscounted line within 3, completing a shortened path); drops points Sous already made; allows one `--repair` limited to line, side, path and quote; refuses a draft the review-judge has not checked; posts inline comments only, on added or removed lines, with the attribution and marker; COMMENT or REQUEST_CHANGES, never APPROVE (only the vote count approves); gives back your review request |
 | `sous decisions` | Fails unless every lens candidate id has exactly one verifier decision, every kept finding has counter-evidence, and every sentence a finding quotes from the PR's description is really there |
 | `sous no-findings` | Stands in for the verifier when no lens raised anything: checks that every planned lens finished and no earlier finding is open, then writes the result `sous mark` needs. No model tokens |
+| `sous coverage` | The changed files no lens says it opened, for one more lens (`unopened`) to read, and the number that were. No model tokens |
 | `sous mark` | Records a head reviewed with nothing to post; needs the verifier result (`--verified`) |
 | `sous dismiss` | Dismisses a request-changes review, only one Sous wrote |
 | `sous leak-check` | Fails when text bound for git names anything from local org memory |
@@ -37,8 +38,9 @@ Run each as `./bin/sous <command>` from this repo. You need only a few by hand: 
 | `sous replay build` | Builds replay cases from your past reviews in an org |
 | `sous misses <org>` | Points another reviewer raised on a commit Sous reviewed, that Sous did not make and the author fixed. Prints each once for the learning round, with whether the lenses or the verifier lost it, and saves it as a replay case. `--days` sets how far back it looks (7). No model tokens |
 | `sous evalrun` | Starts an eval: one run folder per repeat with the cases, engine commit, prompt hash and memory commit; refuses past the daily budget (`evalBudgetPerDay`) |
-| `sous score` | Scores eval runs: every listed case counts (a missing draft scores zero), repeats are averaged, and each case shows points lenses came near against points kept; `--gate` fails on a drop, `--accept` sets the baseline |
-| `sous bench import` | Turns a benchmark file you supply into cases in a separate `bench` org |
+| `sous evalleft` | Eval runs that were cut off and what each case still needs; `stale` when the prompts have changed since |
+| `sous score` | Scores eval runs: every listed case counts (a missing draft scores zero), repeats are averaged and compared with the last accepted score of the same cases, and each case shows points lenses came near against points kept; `--gate` fails on a drop, `--accept` sets the baseline and refuses an unfinished run |
+| `sous bench import` | Turns a benchmark file you supply (Sous's own shape, or AACR-Bench's `dataset.json`) into cases in a separate `bench` org |
 | `sous tokens` | Token use and running time per subagent and model for a session, from Claude Code transcripts; `--org` logs it |
 | `sous retro` | The last run for the learning round: its reviews, problems (refusals, skips, blocks), low review scores, paid tokens and minutes, next to the median of the 10 runs before it. `--session` and `--pr` keep it to one session when several run at once. No model tokens |
 | `sous summary` | The run's last message: one row per PR it touched, linked, with the comments, replies and resolved threads Sous posted. No model tokens |

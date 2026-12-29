@@ -24,16 +24,18 @@ import { appendLine, focusPath, meDir, orgDir, readJson, sousHome, writeJson } f
 import { buildDenylist, findLeaks } from './leak.ts';
 import { applyCorrections, completePath, decidedTwice, diffFileLines, isDuplicate, locate, missingDecisions, unshownCites, verifyEvidence, type Correction } from './evidence.ts';
 import { buildReview, dismissOwn, hasMarker, LintError, marker, openQuestions, postReview, signed, type Draft } from './post.ts';
-import { commitAt, gateFails, lensRecall, meanTotals, parseAiReview, scoreCase, totals, type Case, type Gold, type Totals } from './replay.ts';
+import { baselineFor, bodyAt, commitAt, evalLeft, gateFails, lensRecall, meanTotals, parseAiReview, REPLAY_VERSION, scoreCase, titleAt, totals, visibleAt, type Case, type Gold, type Totals } from './replay.ts';
 import { assertOwnThread, reviewThreads, sousHasLastWord, threadIdFor, type PrComment } from './threads.ts';
 import { lintText } from './voice-lint.ts';
-import { codeLinks, plan } from './plan.ts';
+import { checklists, codeLinks, plan } from './plan.ts';
+import { benchItems, SHA } from './bench.ts';
+import { unopened, type LensFile } from './coverage.ts';
 import { carriedFor, recordCapped } from './unreviewed.ts';
 import { mergeUsage, projectsDir, spanSeconds, subagentLogs, usageByModel, type Usage } from './usage.ts';
 import { checkScores, cycleTimes, qualityAverages, retro, runSummary, unscored } from './retro.ts';
 import { createHash } from 'node:crypto';
 import { statSync } from 'node:fs';
-import { diffTerms, factState, generalOnly, parseBullets, pinBullet, scopeMatches, searchMemory, type Bullet, type Cite } from './memory.ts';
+import { diffTerms, factState, generalOnly, namesPr, parseBullets, pinBullet, scopeMatches, searchMemory, type Bullet, type Cite } from './memory.ts';
 import { gapSeconds, sleepGaps } from './usage.ts';
 import { AI_CONFIG, CONVENTION_FILES, isNoise, sparsePatterns } from './noise.ts';
 import { askByHand, askedByHand, askedEver, askedYou, emptyPr, keyIn, loadState, logEvent, prKey, readEvents, repoArg, releaseLock, prLocksHeld, learnDue, recordLearnRound, releasePrLock, saveState, takeLock, takePrLock, watchedOrg, type LoggedEvent } from './state.ts';
@@ -140,6 +142,48 @@ function memoryBullets(org: string): Bullet[] {
   // `me/` is shared by every org, so it holds only general practice. A bullet there that names an
   // org, a repo or a person belongs to one org and never reaches a review, whichever org it is.
   return generalOnly(out, buildDenylist());
+}
+
+/** A PR's title and description as they stood at `before`. A description whose older text GitHub can't show is left out. */
+async function wordsAt(gh: Awaited<ReturnType<typeof ghFor>>, repo: string, n: string | number, now: { title: string; body: string | null }, before: string): Promise<{ title: string; body: string }> {
+  const [owner, name] = repo.split('/');
+  const query = 'query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){userContentEdits(first:100){nodes{editedAt diff}}}}}';
+  const [events, edits] = await Promise.all([
+    getAll<{ event?: string; created_at?: string; rename?: { from: string } }>(gh, `repos/${repo}/issues/${n}/events?per_page=100`),
+    gh(['api', 'graphql', '-f', `query=${query}`, '-F', `owner=${owner}`, '-F', `name=${name}`, '-F', `n=${n}`]).then((o) => (JSON.parse(o) as { data: { repository: { pullRequest: { userContentEdits: { nodes: { editedAt: string; diff: string | null }[] } | null } } } }).data.repository.pullRequest.userContentEdits?.nodes ?? []),
+  ]);
+  return { title: titleAt(now.title, events, before), body: bodyAt(now.body ?? '', edits, before) ?? '(description left out: it was edited after this replay\'s cutoff)' };
+}
+
+/** A benchmark's answers can be any comment on the PR, so its replay sees none, and the description as first written. */
+const BENCH_BEFORE = '1970-01-01T00:00:00.000Z';
+
+/** The prompts and agents an eval ran with, as one hash. */
+function promptsHash(here: string): string {
+  const hash = createHash('sha256');
+  for (const d of ['prompts/lenses', 'prompts/checks', '.claude/agents', '.claude/commands']) for (const f of readdirSync(join(here, d), { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name).sort()) hash.update(readFileSync(join(here, d, f)));
+  return hash.digest('hex').slice(0, 16);
+}
+
+/** The cases of a run folder that are not finished. A case the verifier kept nothing in has no draft to write or judge. */
+function runLeft(runDir: string, cases: string[]): { id: string; needs: string[] }[] {
+  const none = cases.filter((id) => readJson<{ kept?: unknown[] }>(join(runDir, `${id}.verified.json`), {}).kept?.length === 0);
+  return evalLeft(cases, [...readdirSync(runDir), ...none.flatMap((id) => [`${id}.json`, `${id}.judge.json`])]);
+}
+
+/**
+ * Which reviewed files no lens opened, from the lens files given or every one beside the drafts. Null when there is no
+ * review to check: no file list from `sous prepare`, no checkout or no lens file. A file the PR deletes can't be opened.
+ */
+function openedBy(org: string, repo: string, n: string, head: string, given: string[] = []): { reviewed: number; unopened: string[] } | null {
+  const name = `${repo.split('/')[1]}-${n}-${head.slice(0, 12)}`;
+  const drafts = join(orgDir(org), 'drafts');
+  const tree = join(sousHome(), 'cache', repo, '.worktrees', `${n}-${head.slice(0, 12)}`);
+  const reviewed = readJson<string[] | null>(join(drafts, `${name}.reviewed.json`), null);
+  if (!reviewed || !existsSync(tree)) return null;
+  const files = given.length ? given : readdirSync(drafts).filter((f) => f.startsWith(`${name}.lens-`) && f.endsWith('.json')).map((f) => join(drafts, f));
+  if (!files.length) return null;
+  return { reviewed: reviewed.length, unopened: unopened(reviewed.filter((f) => !isNoise(f) && existsSync(join(tree, f))), files.map((f) => readJson<LensFile>(f, {})), tree) };
 }
 
 /** Minutes since a run began. */
@@ -386,10 +430,10 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
 
   /** Read-only checkout of the PR head. Nothing in it is ever run. */
   async checkout(args) {
-    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { since: { type: 'string' }, replay: { type: 'boolean' } } });
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { since: { type: 'string' }, replay: { type: 'boolean' }, before: { type: 'string' } } });
     const [org, rawRepo, n, head, baseArg] = positionals;
     const repo = rawRepo && org ? repoArg(org, rawRepo) : rawRepo;
-    if (!org || !repo || !n || !head || !baseArg) throw new Error('usage: sous checkout <org> <owner/repo> <number> <head> <base> [--since <reviewed head>] [--replay]');
+    if (!org || !repo || !n || !head || !baseArg) throw new Error('usage: sous checkout <org> <owner/repo> <number> <head> <base> [--since <reviewed head>] [--replay [--before <iso>]]');
     const profile = loadProfile(org);
     const { stdout: token } = await run('gh', ['auth', 'token', '--user', profile.ghAccount]);
     const env = { ...process.env, GH_TOKEN: token.trim() };
@@ -407,7 +451,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       return 4;
     }
     const retargetedFrom = live && live.base.ref !== baseArg ? baseArg : undefined;
-    const base = live?.base.ref ?? baseArg;
+    let base = live?.base.ref ?? baseArg;
     const clone = join(sousHome(), 'cache', repo);
     if (!existsSync(clone)) {
       mkdirSync(join(clone, '..'), { recursive: true });
@@ -422,13 +466,24 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     // checkout: LFS files stay the small pointer files git stores.
     for (const [k, v] of [['smudge', ''], ['process', ''], ['required', 'false']]) await run('git', ['config', '--local', `filter.lfs.${k}`, v!], { cwd: clone });
     await fetchLocked(() => run('git', fetchArgs(n, !values.replay), { cwd: clone, env }), clone);
-    if (values.replay && !(await run('git', ['rev-parse', '-q', '--verify', `refs/remotes/origin/${base}`], { cwd: clone }).then(() => true, () => false))) {
+    if (values.replay && !SHA.test(base) && !(await run('git', ['rev-parse', '-q', '--verify', `refs/remotes/origin/${base}`], { cwd: clone }).then(() => true, () => false))) {
       // A replay case's stacked base branch is deleted once it merges; its last head lives on as its own PR's ref.
       const [owner] = repo.split('/');
       const parent = (await get<{ number: number; head: { sha: string } }[]>(await ghFor(profile.ghAccount), `repos/${repo}/pulls?head=${encodeURIComponent(`${owner}:${base}`)}&state=all&per_page=1`))[0];
       if (!parent) throw new Error(`base ${base} is gone and no PR had it as its head; can't replay this case`);
       await run('git', ['fetch', '-q', 'origin', `pull/${parent.number}/head`], { cwd: clone, env });
       await run('git', ['update-ref', `refs/remotes/origin/${base}`, parent.head.sha], { cwd: clone });
+    }
+    if (values.replay) {
+      // A force push since took the case's head off the PR, and a benchmark's base is a commit: GitHub still serves both by sha.
+      for (const sha of [head, base].filter((s) => SHA.test(s))) await run('git', ['fetch', '-q', 'origin', sha], { cwd: clone, env }).catch(() => undefined);
+      // The base as it was: today's holds the rules and decisions written since, some of them because of this PR.
+      const then = SHA.test(base) ? base : values.before ? (await run('git', ['rev-list', '-1', '--first-parent', `--before=${values.before}`, `refs/remotes/origin/${base}`], { cwd: clone })).stdout.trim() : '';
+      if (then) {
+        base = `sous-replay/${then.slice(0, 12)}`;
+        // Git reads `origin/<name>` from here too, and a `fetch --prune` by another run leaves it alone.
+        await run('git', ['update-ref', `refs/origin/${base}`, then], { cwd: clone });
+      }
     }
     const tree = join(clone, '.worktrees', `${n}-${head.slice(0, 12)}`);
     // A checkout made before AI-config folders were excluded is rebuilt.
@@ -609,8 +664,9 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     if (values.out !== undefined && !resolve(values.out).startsWith(`${resolve(drafts)}${sep}`)) throw new Error(`--out must be a file in ${drafts}`);
     const gh = await ghFor(loadProfile(org).ghAccount);
     type C = { id?: number; in_reply_to_id?: number; state?: string; updated_at?: string; reactions?: { total_count: number }; user: { login: string } | null; body: string | null; created_at?: string; submitted_at?: string; path?: string; line?: number | null };
-    const pull = await get<{ title: string; body: string | null; labels: { name: string }[] }>(gh, `repos/${repo}/pulls/${n}`);
-    const keep = (c: C) => c.user?.login !== values.exclude && (!values.before || (c.created_at ?? c.submitted_at ?? '') < values.before);
+    const live = await get<{ title: string; body: string | null; labels: { name: string }[] }>(gh, `repos/${repo}/pulls/${n}`);
+    const pull = values.before ? { ...live, ...(await wordsAt(gh, repo, n, live, values.before)) } : live;
+    const keep = (c: C) => visibleAt(c, values.before, values.exclude);
     const reviews = await getAll<C>(gh, `repos/${repo}/pulls/${n}/reviews?per_page=100`);
     const sources: [string, C[]][] = [
       ['Conversation', await getAll<C>(gh, `repos/${repo}/issues/${n}/comments?per_page=100`)],
@@ -913,6 +969,11 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       if (!file || !Array.isArray(file.candidates)) return [`${lens} wrote no readable file`];
       return file.candidates.length ? [`${lens} raised ${file.candidates.length}`] : [];
     });
+    // One lens reads a small change whole, so its list of opened files proves nothing more.
+    const unread = ran.length > 1 && !existsSync(`${stem}.lens-unopened.json`) ? (openedBy(org, repo, n, head)?.unopened ?? []) : [];
+    if (unread.length) why.push(`no lens opened ${unread.length} changed file(s): run \`sous coverage\` and the unopened lens`);
+    const extra = read('unopened')?.candidates?.length;
+    if (extra) why.push(`unopened raised ${extra}`);
     const state = loadState(org);
     const earlier = state.prs[keyIn(state, prKey(repo, Number(n)))]?.commentIds ?? [];
     if (earlier.length) {
@@ -923,6 +984,20 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const verified = `${stem}.verified.json`;
     writeJson(verified, { kept: [], dropped: [], noCandidates: ran });
     print({ verified, lenses: ran });
+    return 0;
+  },
+
+  /**
+   * The changed files no lens says it opened, for one more lens to read. `filesRead` leaves them out, so a review never
+   * says it read them. Reads every lens file of the review; an eval names its own.
+   */
+  async coverage(args) {
+    const [org, rawRepo, n, head, ...lensFiles] = args;
+    const repo = rawRepo && org ? repoArg(org, rawRepo) : rawRepo;
+    if (!org || !repo || !n || !head || head.length < 12) throw new Error('usage: sous coverage <org> <owner/repo> <number> <head> [lens.json...]');
+    const found = openedBy(org, repo, n, head, lensFiles);
+    if (!found) throw new Error('nothing to check: no file list from sous prepare, no checkout or no lens file for this head');
+    print({ filesRead: found.reviewed - found.unopened.length, unopened: found.unopened });
     return 0;
   },
 
@@ -1395,26 +1470,47 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       const meta = readJson<{ cases?: string[] } & Record<string, unknown>>(join(runDir, 'run.json'), {});
       // Older runs have no manifest: fall back to the drafts present.
       const ids = meta.cases ?? readdirSync(runDir).filter((f) => /^[\w-]+\.json$/.test(f) && !/\.(judge|verified)\.json$|^run\.json$/.test(f) && !f.includes('.lens-')).map((f) => f.replace(/\.json$/, ''));
+      const left = new Set(runLeft(runDir, ids).filter((l) => l.needs.includes('draft')).map((l) => l.id));
       const scores = ids.flatMap((id) => {
         const c = readJson<Case | null>(join(casesDir, `${id}.json`), null);
         if (!c) return [];
         const draft = readJson<{ findings?: Draft['findings'] }>(join(runDir, `${id}.json`), {});
         const judge = readJson<{ pairs?: [number, number][] }>(join(runDir, `${id}.judge.json`), {});
         const candidates = readdirSync(runDir).filter((f) => f.startsWith(`${id}.lens-`)).flatMap((f) => (readJson<{ candidates?: { path: string; line: number; claim?: string }[] }>(join(runDir, f), {}).candidates ?? []).map((x) => ({ path: x.path, line: x.line, body: x.claim ?? '' })));
-        return [{ ...scoreCase(id, c.gold, draft.findings ?? [], 10, judge.pairs ?? []), missingDraft: !existsSync(join(runDir, `${id}.json`)), nearByLenses: lensRecall(c.gold, candidates) }];
+        return [{ ...scoreCase(id, c.gold, draft.findings ?? [], 10, judge.pairs ?? []), missingDraft: left.has(id), nearByLenses: lensRecall(c.gold, candidates) }];
       });
       return { runDir, provenance: meta, totals: totals(scores), scores };
     });
     if (runs.every((r) => r.scores.length === 0)) throw new Error(`no cases scored in ${runDirs.join(', ')}`);
     const now = meanTotals(runs.map((r) => r.totals));
     const log = join(orgDir(org), 'replay', 'scores.jsonl');
-    const history = existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Totals & { accepted?: boolean }) : [];
-    const baseline = [...history].reverse().find((h) => h.accepted) ?? null;
+    const history = existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Totals & { accepted?: boolean; provenance?: { cases?: string[]; replay?: number } }) : [];
+    const baseline = baselineFor(history, runs[0]!.scores.map((s) => s.id));
     const fails = gateFails(now, baseline);
-    const accepted = Boolean(values.accept) && fails.length === 0;
+    const unfinished = runs.flatMap((r) => r.scores.filter((s) => s.missingDraft).map((s) => `${basename(r.runDir)}: ${s.id}`));
+    // A baseline from a run that stopped half-way is too low, so every later change would pass against it.
+    const refused = [...(unfinished.length ? ['unfinished cases; run `sous evalleft`'] : []), ...(runs.some((r) => (r.provenance as { replay?: number }).replay !== REPLAY_VERSION) ? ['made by an older replay, which let answers in; start a new run'] : [])];
+    const accepted = Boolean(values.accept) && fails.length === 0 && refused.length === 0;
     appendLine(log, { at: new Date().toISOString(), label: values.label ?? '', ...now, runs: runs.length, accepted, provenance: runs[0]?.provenance ?? {} });
-    print({ ...now, runs: runs.map((r) => ({ runDir: r.runDir, ...r.totals })), baseline, fails, accepted, perCase: runs.flatMap((r) => r.scores) });
-    return values.gate && fails.length ? 1 : 0;
+    print({ ...now, runs: runs.map((r) => ({ runDir: r.runDir, ...r.totals })), baseline, ...(baseline ? {} : { baselineNote: 'no accepted score of these same cases from this kind of replay: nothing to compare with yet' }), fails, accepted, ...(values.accept && refused.length ? { notAccepted: refused } : {}), unfinished, perCase: runs.flatMap((r) => r.scores) });
+    return (values.gate && fails.length) || (values.accept && !accepted) ? 1 : 0;
+  },
+
+  /**
+   * Unfinished eval runs and what each case still needs, so a run that was cut off is finished, not paid for again.
+   * `stale` marks one whose prompts, or whose kind of replay, are no longer today's: its missing cases can't be added.
+   */
+  async evalleft(args) {
+    const [org] = args;
+    if (!org) throw new Error('usage: sous evalleft <org>');
+    const dir = join(orgDir(org), 'replay', 'runs');
+    const now = promptsHash(join(import.meta.dirname, '..'));
+    print((existsSync(dir) ? readdirSync(dir).sort() : []).flatMap((d) => {
+      const meta = readJson<{ label?: string; cases?: string[]; prompts?: string; replay?: number }>(join(dir, d, 'run.json'), {});
+      const left = meta.cases ? runLeft(join(dir, d), meta.cases) : [];
+      return left.length ? [{ runDir: join(dir, d), label: meta.label, stale: meta.prompts !== now || meta.replay !== REPLAY_VERSION, left }] : [];
+    }));
+    return 0;
   },
 
   /**
@@ -1435,14 +1531,12 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     if (usedToday + want > config.evalBudgetPerDay) throw new Error(`eval budget: ${usedToday} of ${config.evalBudgetPerDay} case-runs used today; this needs ${want}. Raise evalBudgetPerDay in config.json or wait until tomorrow.`);
     const here = join(import.meta.dirname, '..');
     const engine = (await run('git', ['rev-parse', 'HEAD'], { cwd: here })).stdout.trim();
-    const prompts = createHash('sha256');
-    for (const d of ['prompts/lenses', '.claude/agents', '.claude/commands']) for (const f of readdirSync(join(here, d), { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name).sort()) prompts.update(readFileSync(join(here, d, f)));
     const memory = (await run('git', ['rev-parse', 'HEAD'], { cwd: orgDir(org) }).catch(() => ({ stdout: 'none' }))).stdout.trim();
     const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15);
     const dirs = Array.from({ length: repeat }, (_, i) => join(orgDir(org), 'replay', 'runs', `${stamp}-${label.replace(/[^\w-]/g, '-')}-r${i + 1}`));
     for (const [i, dir] of dirs.entries()) {
       mkdirSync(dir, { recursive: true });
-      writeJson(join(dir, 'run.json'), { org, label, cases, repeat: i + 1, of: repeat, engine, prompts: prompts.copy().digest('hex').slice(0, 16), memory, started: new Date().toISOString() });
+      writeJson(join(dir, 'run.json'), { org, label, cases, repeat: i + 1, of: repeat, engine, prompts: promptsHash(here), replay: REPLAY_VERSION, memory, started: new Date().toISOString() });
     }
     logEvent(org, 'eval-started', { label, caseRuns: want, dirs });
     print({ dirs, caseRuns: want, budgetLeftToday: config.evalBudgetPerDay - usedToday - want });
@@ -1452,17 +1546,23 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
   /**
    * Turns a benchmark file you supply (public PRs with their golden comments) into replay cases in a
    * separate `bench` org, so Sous's general bug-finding can be checked beside its fit to you.
-   * Input: [{ repo, number, head, base, comments: [{ path, line, body }] }].
+   * Input: [{ repo, number, head, base, comments: [{ path, line, body }] }], or AACR-Bench's dataset.json.
    */
   async bench(args) {
     const [sub, file] = args;
     if (sub !== 'import' || !file) throw new Error('usage: sous bench import <benchmark.json>');
-    const items = JSON.parse(readFileSync(file, 'utf8')) as { repo: string; number: number; head: string; base: string; comments: { path: string; line: number; body: string }[] }[];
+    const items = benchItems(readFileSync(file, 'utf8'));
+    // `sous prepare` reads the org's profile for a GitHub login: any watched org's will do for public PRs.
+    if (!existsSync(join(orgDir('bench'), 'profile.json'))) {
+      const from = loadConfig().orgs[0];
+      if (!from) throw new Error('no org to take a GitHub login from; run `sous org add <org>` first');
+      saveProfile({ org: 'bench', ghAccount: loadProfile(from).ghAccount, postingMode: 'draft', knowledgeGraph: null, ruleSources: [], postSuggestions: false, linkHosts: [], skills: [] });
+    }
     const dir = join(orgDir('bench'), 'replay', 'cases');
     mkdirSync(dir, { recursive: true });
     for (const it of items) {
       const id = `${it.repo.split('/')[1]}-${it.number}-${it.head.slice(0, 12)}`;
-      const c: Case = { id, org: 'bench', repo: it.repo, number: it.number, head: it.head, base: it.base, me: '', before: new Date().toISOString(), gold: it.comments.map((g) => ({ path: g.path, line: g.line, text: g.body.slice(0, 500), source: 'inline' })) };
+      const c: Case = { id, org: 'bench', repo: it.repo, number: it.number, head: it.head, base: it.base, me: '', before: BENCH_BEFORE, gold: it.comments.map((g) => ({ path: g.path, line: g.line, text: g.body.slice(0, 500), source: 'inline' })) };
       writeJson(join(dir, `${id}.json`), c);
     }
     print({ cases: items.length, dir });
@@ -1495,16 +1595,17 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       print(Object.fromEntries([...hits.entries()].sort((a, b) => b[1].last.localeCompare(a[1].last))));
       return 0;
     }
-    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { paths: { type: 'string' } } });
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { paths: { type: 'string' }, replay: { type: 'boolean' } } });
     const [org, rawRepo, n] = positionals;
     const repo = rawRepo && org ? repoArg(org, rawRepo) : rawRepo;
-    if (!org || !repo || !n) throw new Error('usage: sous memory <org> <owner/repo> <number> [--paths <JSON file with the paths to match>] | sous memory hits <org>');
+    if (!org || !repo || !n) throw new Error('usage: sous memory <org> <owner/repo> <number> [--paths <JSON file with the paths to match>] [--replay] | sous memory hits <org>');
     // A capped review reads some of the PR's files: rules for the others would only be read for nothing.
     const only = values.paths ? new Set(readJson<string[]>(values.paths, [])) : null;
     const profile = loadProfile(org);
     const gh = await ghFor(profile.ghAccount);
     const files = (await getAll<{ filename: string; patch?: string }>(gh, `repos/${repo}/pulls/${n}/files?per_page=100`)).filter((f) => !isNoise(f.filename) && (!only || only.has(f.filename)));
-    const bullets = memoryBullets(org);
+    // On a replay, a rule learned from this very PR is the answer.
+    const bullets = memoryBullets(org).filter((b) => !values.replay || !namesPr(b.raw, repo, n));
     const hits = searchMemory(bullets, files.map((f) => f.filename), diffTerms(files), 40, repo);
     print(hits.map((h) => ({ at: `${h.bullet.file}:${h.bullet.line}`, score: h.score, trust: h.bullet.trust, matchedBy: h.matchedBy, text: h.bullet.raw })));
     return 0;
@@ -1842,7 +1943,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
         },
       );
     const sinceArgs = values.since ? ['--since', values.since] : [];
-    const checked = await self('checkout', org, repo, n, head, baseArg, ...sinceArgs, ...(values.replay ? ['--replay'] : []));
+    const checked = await self('checkout', org, repo, n, head, baseArg, ...sinceArgs, ...(values.replay ? ['--replay', '--before', values.before!] : []));
     const checkout = JSON.parse(checked.out) as ContextInput['checkout'] & { nothingNew?: string; checkoutFile: string; baseConventions: string[] };
     if (checked.code !== 0 || checkout.nothingNew) {
       console.log(checked.out.trim());
@@ -1851,11 +1952,12 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const profile = loadProfile(org);
     const gh = await ghFor(profile.ghAccount);
     type Pull = { number: number; title: string; body: string | null; user: { login: string } | null; head: { ref: string; sha: string; repo: { default_branch: string } | null }; base: { ref: string } };
-    const pull = await get<Pull>(gh, `repos/${repo}/pulls/${n}`);
+    const live = await get<Pull>(gh, `repos/${repo}/pulls/${n}`);
+    const pull = values.replay ? { ...live, ...(await wordsAt(gh, repo, n, live, values.before!)) } : live;
     const base = checkout.baseRef.replace(/^origin\//, '');
     // A replay case is the PR as it was: it is planned from its own checkout, never from the live PR.
     const planned = values.replay
-      ? plan(checkout.files.filter((f) => !isNoise(f.path)).map((f) => ({ filename: f.path, additions: f.added, deletions: f.deleted })), { stacked: base !== (pull.head.repo?.default_branch ?? 'main'), orgRules: profile.ruleSources.length > 0, body: stripHidden(pull.body ?? '').text })
+      ? plan(checkout.files.filter((f) => !isNoise(f.path)).map((f) => ({ filename: f.path, additions: f.added, deletions: f.deleted })), { stacked: !SHA.test(baseArg) && baseArg !== (pull.head.repo?.default_branch ?? 'main'), orgRules: profile.ruleSources.length > 0, body: stripHidden(pull.body ?? '').text })
       : (JSON.parse((await self('plan', org, repo, n, ...sinceArgs, ...(values.session ? ['--session', values.session] : []))).out) as ContextInput['plan'] & ReturnType<typeof plan>);
     if (!values.replay && !planned.tooLarge) await startCheck(profile, repo, Number(n), head);
     if (planned.tooLarge) {
@@ -1869,7 +1971,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const git = async (cwd: string, ...a: string[]) => (await run('git', ['-c', 'core.quotePath=false', ...a], { cwd, env, maxBuffer: 256 * 1024 * 1024 })).stdout;
     const prText = `${stem}.pr-text.md`;
     const words = [...(values.before ? ['--before', values.before] : []), ...(values.exclude ? ['--exclude', values.exclude] : [])];
-    const shown = (x: Comment & { created_at?: string; submitted_at?: string }) => x.user?.login !== values.exclude && (!values.before || (x.created_at ?? x.submitted_at ?? '') < values.before);
+    const shown = (x: Comment & { created_at?: string; submitted_at?: string; updated_at?: string }) => visibleAt(x, values.before, values.exclude);
     const parse = async <T>(p: Promise<{ out: string }>, none: T): Promise<T> => p.then((r) => JSON.parse(r.out) as T, () => none);
     const diff = readFileSync(checkout.diffFile, 'utf8');
     const paths = checkout.files.map((f) => f.path);
@@ -1880,11 +1982,13 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
 
     const [, linked, owned, skills, threads, memory, comments, reviews, conversation, checks, open] = await Promise.all([
       self('prtext', org, repo, n, '--out', prText, ...words),
-      parse<{ saved: { link: string; file: string }[]; skipped: { link: string; why: string }[] }>(self('links', org, repo, n), { saved: [], skipped: [] }),
+      // It reads today's description: on a replay, only when that is still the one the review saw.
+      parse<{ saved: { link: string; file: string }[]; skipped: { link: string; why: string }[] }>(values.replay && pull.body !== (live.body ?? '') ? Promise.reject(new Error('edited since')) : self('links', org, repo, n), { saved: [], skipped: [] }),
       parse<{ unowned: unknown[] }>(self('owners', org, repo, n, base), { unowned: [] }),
       parse<{ name: string; file: string | null }[]>(self('skills', org, repo, n), []),
-      parse<ContextInput['threads']>(self('threads', org, repo, n), []),
-      parse<{ at: string; trust: string; text: string }[]>(self('memory', org, repo, n, '--paths', reviewedFile), []),
+      // Which threads are resolved today says which points were right.
+      values.replay ? [] : parse<ContextInput['threads']>(self('threads', org, repo, n), []),
+      parse<{ at: string; trust: string; text: string }[]>(self('memory', org, repo, n, '--paths', reviewedFile, ...(values.replay ? ['--replay'] : [])), []),
       getAll<Comment>(gh, `repos/${repo}/pulls/${n}/comments?per_page=100`),
       getAll<Comment>(gh, `repos/${repo}/pulls/${n}/reviews?per_page=100`),
       getAll<Comment>(gh, `repos/${repo}/issues/${n}/comments?per_page=100`),
@@ -1967,20 +2071,23 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const lastFile = values.since ? draftFile(org, repo, n, values.since, 'verified.json') : undefined;
     const droppedBefore = lastFile ? (readJson<{ dropped?: { claim?: string; why?: string }[] }>(lastFile, {}).dropped ?? []).filter((d) => d.claim) : [];
 
+    // Only the main session can call the org's knowledge base, so it asks and saves the answers. It knows today, so a replay never asks.
+    const graph = profile.knowledgeGraph && !values.replay ? { mcp: profile.knowledgeGraph.mcp, file: `${stem}.graph.md`, repo: repo.split('/')[1]!, names, paths: reviewed.filter((f) => !isNoise(f)).slice(0, 5) } : null;
     const questionsFile = join(orgDir(org), 'questions.md');
     const contextFile = `${stem}.context.md`;
     writeFileSync(contextFile, renderContext({
-      repo, number: Number(n), head, title: stripHidden(pull.title).text, base, headRef: pull.head.ref, prText, checkout, ...(values.since ? { since: values.since } : {}), plan: planned, added,
+      repo, number: Number(n), head, title: stripHidden(pull.title).text, base: values.replay ? baseArg : base, headRef: pull.head.ref, prText, checkout, ...(values.since ? { since: values.since } : {}), plan: planned, added,
       stacked: { ...(parent ? { parent: { number: parent.number, head: parent.head.sha } } : {}), children: others.filter((p) => p.base.ref === pull.head.ref).map((p) => ({ number: p.number, ref: p.head.ref, head: p.head.sha })), above: above.map((p) => p.number), tops: tops.map((p) => ({ number: p.number, head: p.head.sha })), siblings },
       comments: comments.filter(shown), threads, reviews: reviews.filter(shown), conversation: conversation.filter(shown), droppedBefore, author: pull.user?.login ?? 'ghost', checks: checks?.map((x) => ({ name: x.name, conclusion: x.conclusion ?? x.status })) ?? null, ciLogs, screenshots, rules,
       // Best match first. No scoped rule is dropped, but past the first 40 each is one line; its `at` says where the rest is.
       memory: memory.map((m, i) => ({ at: m.at, trust: m.trust, text: trimBullet(m.text, i < 40 ? 700 : 320) })),
-      questions: existsSync(questionsFile) ? openQuestions(readFileSync(questionsFile, 'utf8')) : [],
+      questions: (existsSync(questionsFile) ? openQuestions(readFileSync(questionsFile, 'utf8')) : []).filter((q) => !values.replay || !namesPr(`${q.heading}\n${q.body}`, repo, n)),
+      checklists: checklists(reviewed, planned.lenses).map((x) => ({ file: join(import.meta.dirname, '..', 'prompts', 'checks', `${x.name}.md`), lens: x.lens })), ...(graph ? { graphFile: graph.file } : {}),
       unowned: owned.unowned, skills, links: [...linked.saved.map((l) => `${l.link}, saved at ${l.file}`), ...linked.skipped.map((l) => `${l.link}, not saved: ${l.why}`)], uses,
     }));
     print({
       contextFile, prText, tree: checkout.tree, diffFile: checkout.diffFile, ...(checkout.sinceDiffFile ? { sinceDiffFile: checkout.sinceDiffFile } : {}), draftStem: stem,
-      risk: planned.risk, lenses: planned.lenses, ...(planned.light ? { light: true, fullLenses: planned.fullLenses } : {}), missedPass: planned.missedPass, secondPass: planned.secondPass, filesRead: planned.order.length - planned.capped.length, filesTotal: planned.order.length, capped: planned.capped.slice(0, 10),
+      risk: planned.risk, lenses: planned.lenses, ...(planned.light ? { light: true, fullLenses: planned.fullLenses } : {}), missedPass: planned.missedPass, secondPass: planned.secondPass, filesRead: planned.order.length - planned.capped.length, filesTotal: planned.order.length, capped: planned.capped.slice(0, 10), ...(graph ? { graph } : {}),
     });
     return 0;
   },

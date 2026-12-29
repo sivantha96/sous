@@ -56,3 +56,13 @@ test('a draft is judged before it posts, for one rewrite and never a drop, and a
   has(agent('verifier'), 'A higher PR in the stack', 'a title or a resolved mark alone is not enough', 'Never leave out a place with the same fault', '**Until then:**');
   has(read('.claude/commands/learn-round.md'), './bin/sous misses <org>');
 });
+
+test('removed code, unopened files, questions instead of drops, checklists and the knowledge base are in the prompts', () => {
+  has(read('prompts/lenses/correctness.md'), 'Removed lines, read as carefully', 'what triggers it, what happened before, what happens now');
+  has(agent('verifier'), '**A question instead of a drop.**', 'nothing there rules the case out', 'Two of these a review at most');
+  has(agent('lens'), "the context's checklists line", '`sous coverage`');
+  for (const f of ['github-workflows', 'sql']) has(read(`prompts/checks/${f}.md`), 'Do not report:');
+  has(read('prompts/lenses/unopened.md'), 'List every file you opened in `checked`');
+  has(read('.claude/commands/review.md'), './bin/sous coverage <org> <repo> <n> <head>', '.lens-unopened.json', 'never code or PR text', 'never retry');
+  has(read('.claude/commands/eval.md'), './bin/sous evalleft <org>', 'Never add cases to a `stale` run');
+});

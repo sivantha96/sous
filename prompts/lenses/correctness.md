@@ -4,6 +4,10 @@ Wrong results and crashes. Edge cases: empty, zero, one, last item, null, duplic
 
 Inconsistency with the codebase: the change does something the rest of the repo does another way (its own retry, error shape, query helper, date handling). It is a finding only with the existing code it should match as `evidence` (file and line), and only when that way is the clear norm: if neighbouring code does it both ways, there is nothing to enforce.
 
+Removed lines, read as carefully as added ones. For each guard, check, default, option, export, event or cleanup the diff takes away or loosens, find who still relies on it: search the head for its name, and read the code it protected. A test that went with it is a sign the behaviour went too. It is a finding when something still needs it; anchor it on the removed line (`side: LEFT`).
+
+Changed behaviour. For each existing path that now does something else, write three lines for yourself: what triggers it, what happened before, what happens now. Then find who relied on the old result (a caller, a stored row, a queued job, a client already released, a doc). It is a finding when one of them now gets a wrong result, not because the behaviour changed.
+
 Runtime and data lifecycle, checked one by one:
 - **Data written, read and deleted.** A new field written but never read, or read before any writer sets it; an old field still read after its writer is removed; data deleted while something still points at it; a soft delete that queries forget to filter.
 - **Return contracts.** A function that now returns null, undefined, an empty list or a different shape, and a caller that doesn't handle it.

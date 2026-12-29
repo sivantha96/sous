@@ -24,6 +24,57 @@ export interface Case {
   gold: Gold[];
 }
 
+/**
+ * How a replay hides what came later. Raise it when that changes: a score from a replay that let answers in can't be
+ * compared with one that didn't.
+ */
+export const REPLAY_VERSION = 2;
+
+/** What a review may see of a comment: not the excluded login's, and none written, or edited, at or after `before`. */
+export const visibleAt = (c: { user: { login: string } | null; created_at?: string; submitted_at?: string; updated_at?: string }, before?: string, exclude?: string): boolean =>
+  !(exclude && c.user?.login === exclude) && (!before || ((c.created_at ?? c.submitted_at ?? '') < before && (c.updated_at ?? '') < before));
+
+/** A PR's title at a time, from its `renamed` events: the first rename after it says what it was. */
+export function titleAt(title: string, events: { event?: string; created_at?: string; rename?: { from: string } }[], before: string): string {
+  const later = events.filter((e) => e.event === 'renamed' && e.rename && (e.created_at ?? '') >= before).sort((a, b) => a.created_at!.localeCompare(b.created_at!));
+  return later[0]?.rename?.from ?? title;
+}
+
+/**
+ * A PR's description at a time, from GitHub's edit history. Null when it was edited later and the history can't show
+ * the older text. GitHub's docs call an edit's `diff` a summary, so it is trusted only when the newest one equals
+ * the description of today: then each holds the whole text.
+ */
+export function bodyAt(body: string, edits: { editedAt: string; diff: string | null }[], before: string): string | null {
+  const byTime = [...edits].sort((a, b) => a.editedAt.localeCompare(b.editedAt));
+  if (!byTime.some((e) => e.editedAt >= before)) return body;
+  const flat = (t: string | null | undefined) => (t ?? '').replace(/\r\n/g, '\n').trim();
+  if (flat(byTime.at(-1)!.diff) !== flat(body)) return null;
+  // With no edit before the cutoff, the first entry is the description the PR was opened with.
+  return (byTime.filter((e) => e.editedAt < before).at(-1) ?? byTime[0]!).diff;
+}
+
+/**
+ * What each case of a run still needs, in the order an eval makes it: `lenses`, `verified`, `draft`, `judge`.
+ * Without a verified file the lenses run again: a half-finished set of lens files looks like a whole one.
+ */
+export function evalLeft(cases: string[], files: string[]): { id: string; needs: string[] }[] {
+  const has = new Set(files);
+  return cases.flatMap((id) => {
+    const needs = [
+      ...(has.has(`${id}.verified.json`) ? [] : ['lenses']),
+      ...[['verified', `${id}.verified.json`], ['draft', `${id}.json`], ['judge', `${id}.judge.json`]].flatMap(([n, f]) => (has.has(f!) ? [] : [n!])),
+    ];
+    return needs.length ? [{ id, needs }] : [];
+  });
+}
+
+/** The last accepted score of the same cases, made by the same kind of replay: other cases have other answers to find. */
+export function baselineFor<T extends { accepted?: boolean; provenance?: { cases?: string[]; replay?: number } }>(history: T[], cases: string[]): T | null {
+  const key = (ids: string[]) => [...ids].sort().join(',');
+  return history.filter((h) => h.accepted && h.provenance?.replay === REPLAY_VERSION && key(h.provenance.cases ?? []) === key(cases)).at(-1) ?? null;
+}
+
 const ITEM = /^\s*[-*]\s+\[[ xX]\]\s+(.*?)`([^`\s]+?):(\d+)(?:-\d+)?`(.*)$/;
 
 /** The `path:line` checklist items of an "AI review" comment. */
