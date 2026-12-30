@@ -28,6 +28,8 @@ export interface Plan {
   /** One lens reads this change; `fullLenses` run too when it asks for them. */
   light: boolean;
   fullLenses?: string[];
+  /** The single reader stands in for a panel that ran a short while ago, whatever the size of this push. */
+  oneReader?: true;
   /** Sections the PR text answers with "none", so the verifier can hold them against the diff without reading the text. */
   noneSections: string[];
 }
@@ -114,7 +116,7 @@ const words = (path: string): string[] => {
   return [...segments, ...(segments.at(-1) ?? '').split(/[.\-_]/).filter(Boolean)];
 };
 
-export function plan(files: PlanFile[], opts: { stacked: boolean; orgRules: boolean; body?: string; carried?: string[]; incremental?: boolean }): Plan {
+export function plan(files: PlanFile[], opts: { stacked: boolean; orgRules: boolean; body?: string; carried?: string[]; incremental?: boolean; oneReader?: boolean }): Plan {
   const drivers = new Set<string>();
   const lenses = new Set(ALWAYS);
   let risk = 0;
@@ -158,6 +160,8 @@ export function plan(files: PlanFile[], opts: { stacked: boolean; orgRules: bool
     // With no code to read, their checks cover what these two would look for.
     if (files.every((f) => isProse(f.filename))) for (const l of ['correctness', 'tests-and-guards']) lenses.delete(l);
   }
+  // Its points are about the title, the description and the PR's shape, which a push rarely changes: 105 re-reviews gave one comment.
+  if (opts.incremental) lenses.delete('pr-hygiene');
   if (opts.stacked) lenses.add('stack-consistency');
   if (opts.orgRules) lenses.add('org-rules');
   // A small push is as deep as its size, not as its paths: they ran the deep lenses on the first review.
@@ -176,7 +180,7 @@ export function plan(files: PlanFile[], opts: { stacked: boolean; orgRules: bool
   const plans = files.some((f) => isPlan(f.filename)) && !(small && planLines <= SMALL_PLAN_PUSH);
   // The contracts lens is in only for a published shape, where one line can break an old client.
   const sensitive = SENSITIVE.some((d) => drivers.has(d)) || lenses.has('contracts');
-  const light = (small || !sensitive) && !plans && !carried.size && files.length > 0 && files.length <= LIGHT.files && riskLines <= LIGHT.codeLines && changed <= LIGHT.lines;
+  const light = !!opts.oneReader || ((small || !sensitive) && !plans && !carried.size && files.length > 0 && files.length <= LIGHT.files && riskLines <= LIGHT.codeLines && changed <= LIGHT.lines);
   // From 40 a review needs the missed pass and the adversarial round, which a change this small does not.
   if (light) risk = Math.min(risk, 39);
   // A few lines of schema get the database, security and breaker lenses once, not the missed pass and a second attack.
@@ -196,6 +200,7 @@ export function plan(files: PlanFile[], opts: { stacked: boolean; orgRules: bool
     lenses: light ? ['light'] : [...lenses],
     light,
     ...(light ? { fullLenses: [...lenses] } : {}),
+    ...(opts.oneReader ? { oneReader: true as const } : {}),
     missedPass: risk >= 40,
     secondPass: risk >= 40 ? ['correctness', 'breaker'].filter((l) => lenses.has(l)) : [],
     testingNotes,

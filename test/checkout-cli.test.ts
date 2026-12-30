@@ -277,6 +277,27 @@ test('prepare checks out, plans and writes one context file with what each lens 
   const again = readFileSync(next.json().contextFile, 'utf8');
   assert.match(again, /the export is still used Dropped: no caller is left/);
   assert.match(text, /never posted\. Raise one again only[^\n]*\nnone\n/);
+  // Between two panels: one reader now, and once its head is recorded the push stays owed to the next panel.
+  const reader = c.run(['prepare', 'o', 'o/r', '1', head, 'main', '--since', repo.first, '--one-reader'], routes);
+  assert.equal(reader.code, 0, reader.err);
+  assert.deepEqual([reader.json().oneReader, reader.json().lenses], [true, ['light']]);
+  assert.match(readFileSync(reader.json().contextFile, 'utf8'), /One reader: the full panel reads this push again/);
+  writeFileSync(`${reader.json().draftStem}.lens-light.json`, JSON.stringify({ lens: 'light', candidates: [], checked: ['b.ts', 'lib/caller.ts'] }));
+  const verified = `${reader.json().draftStem}.verified.json`;
+  writeFileSync(verified, JSON.stringify({ kept: [], dropped: [{ claim: 'the helper is dead', why: 'new.ts calls it' }] }));
+  const pr = () => JSON.parse(readFileSync(join(c.orgDir, 'state.json'), 'utf8')).prs['o/r#1'];
+  const mark = () => c.run(['mark', 'o', 'o/r', '1', head, '--verified', verified], routes);
+  assert.equal(mark().code, 0);
+  assert.deepEqual([pr().owed, pr().panelAt], [{ since: repo.first }, undefined]);
+  // The panel's turn: it hears what every review since the last panel dropped and opened, and settles what was owed.
+  const panel = c.run(['prepare', 'o', 'o/r', '1', head, 'main', '--since', repo.first], routes);
+  const told = readFileSync(panel.json().contextFile, 'utf8');
+  assert.match(told, /the helper is dead Dropped: new\.ts calls it/);
+  assert.match(told, /the export is still used/);
+  assert.match(told, /changed since, read them again: b\.ts\n- not changed by this push: lib\/caller\.ts/);
+  writeFileSync(verified, JSON.stringify({ kept: [], dropped: [] }));
+  assert.equal(mark().code, 0);
+  assert.equal(pr().owed, undefined);
 });
 
 test('prepare passes on a merged PR and an empty increment, and never plans or gathers for them', () => {

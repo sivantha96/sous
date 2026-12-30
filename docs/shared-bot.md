@@ -15,7 +15,7 @@ The key is kept in the macOS Keychain. The guard refuses every agent the command
 
 ## How it behaves
 
-- **Checks.** Each person's Sous has its own check, `Sous (<gh account>)`: in progress while it reviews, then failed (a critical or high finding is open), neutral (comments only, or held for an open question) or passed. A review that stops early is cancelled, by the next run at the latest.
+- **Checks.** Each person's Sous has its own check, `Sous (<gh account>)`: in progress while it reviews, then failed (a critical or high finding is open), neutral (comments only, or held for an open question or for the full panel's turn) or passed. A review that stops early is cancelled, by the next run at the latest.
 - **Approvals.** Each person's check is their vote, and code combines the votes into the bot's one review. Any failed check requests changes at once. While a check runs, nothing is approved; one with no news for 90 minutes counts as no vote. Once every Sous has passed the latest commit, the bot dismisses each of its blocks and approves only when all of these hold: everyone whose Sous voted on an earlier commit has passed the latest one; no Sous thread is unresolved and no question holds a finding; no protected path changed; and `.github/sous.json` on the base branch allows it. Otherwise it lifts the blocks and does not approve. Each Sous writes its own vote before it reads the others, so two finishing together cannot both miss the approval. Green CI is not required.
 
   ```json

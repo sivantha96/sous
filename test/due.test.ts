@@ -185,3 +185,32 @@ test('your thread replies never read as your review of the head; an inline revie
   assert.equal(yourLatestHead(mine(7), 'me', wrappers), null);
   assert.equal(yourLatestHead(mine(8), 'me', wrappers), 'h');
 });
+
+test('between two full panels one reader takes each push; then the panel reads everything since the last one, push or not', async () => {
+  const { findDue, patchId } = await import('../src/due.ts');
+  const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+  const run = async (pr: object, head = 'h2', asked = false) => {
+    const api = async (args: string[]): Promise<string> => {
+      const path = args.find((a) => a.startsWith('search/') || a.startsWith('repos/')) ?? '';
+      if (path.startsWith('search/')) return JSON.stringify([[{ number: 1, repository_url: 'https://api.github.com/repos/o/r' }]]);
+      if (path === 'repos/o/r/pulls/1') return JSON.stringify({ number: 1, title: 't', draft: false, user: { login: 'a', type: 'User' }, head: { sha: head }, base: { ref: 'main' } });
+      if (path.startsWith('repos/o/r/pulls/1/files')) return JSON.stringify([[{ filename: 'a.ts', patch: head === 'h1' ? '+same' : '+new' }]]);
+      if (path.startsWith('repos/o/r/issues/1/timeline')) return JSON.stringify([asked ? [{ event: 'review_requested', created_at: ago(1), actor: { login: 'a' }, requested_reviewer: { login: 'me' } }] : []]);
+      if (path.includes('/compare/main')) return JSON.stringify({ merge_base_commit: { sha: 'm1' } });
+      if (path.includes('/compare/')) return JSON.stringify({ status: head === 'h1' ? 'identical' : 'ahead' });
+      return JSON.stringify([[]]);
+    };
+    const seen = { ...emptyPr('h1'), reviewedAt: ago(30), mergeBase: 'm1', patchId: patchId([{ filename: 'a.ts', patch: '+same' }]), ...pr };
+    const d = (await findDue(api, profileO, { prs: { 'o/r#1': seen } }, 'me')).due[0];
+    return d && [d.reason, d.scope, d.since, d.oneReader];
+  };
+  const owed = { since: 'h0' };
+  assert.deepEqual(await run({}), ['PUSHED', 'incremental', 'h1', undefined], 'no panel on record: the panel');
+  assert.deepEqual(await run({ panelAt: ago(60) }), ['PUSHED', 'incremental', 'h1', true]);
+  assert.deepEqual(await run({ panelAt: ago(60), owed }), ['PUSHED', 'incremental', 'h1', true], 'only the new push');
+  assert.deepEqual(await run({ panelAt: ago(60) }, 'h2', true), ['PUSHED', 'incremental', 'h1', undefined], 'asked again: the panel now');
+  assert.deepEqual(await run({ panelAt: ago(200), owed }), ['PUSHED', 'incremental', 'h0', undefined], 'everything since the last panel');
+  assert.deepEqual(await run({ panelAt: ago(200), owed }, 'h1'), ['PUSHED', 'incremental', 'h0', undefined], 'with no new push too');
+  assert.equal(await run({ panelAt: ago(60), owed }, 'h1'), undefined, 'not before its time');
+  assert.equal(await run({ panelAt: ago(200) }, 'h1'), undefined, 'nothing owed, nothing pushed');
+});

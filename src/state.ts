@@ -19,6 +19,24 @@ export interface PrState {
   /** The merge base and patch id when Sous last reviewed: a push that keeps both can be reviewed as a delta, a rebase that keeps the patch id needs no review. */
   mergeBase?: string;
   patchId?: string;
+  /** When the full panel last read this PR. Until PANEL_GAP_MINUTES later, one reader takes each push. */
+  panelAt?: string;
+  /** Pushes only one reader has read: the next panel reads everything after `since`, and Sous holds its approval until then. */
+  owed?: { since: string };
+}
+
+/**
+ * The least time between two full panels on one PR. Runs are hourly and a panel is recorded when it posts, some 20
+ * minutes into its run, so 150 minutes gives a panel every third run.
+ */
+export const PANEL_GAP_MINUTES = 150;
+export const panelDue = (pr: Pick<PrState, 'panelAt'>, now = Date.now()): boolean => !pr.panelAt || now - Date.parse(pr.panelAt) >= PANEL_GAP_MINUTES * 60_000;
+
+/** What a finished review leaves owed. `since` is the head it read from, none for a review of the whole PR. */
+export function afterReview(prev: Pick<PrState, 'panelAt' | 'owed'>, r: { since?: string; oneReader: boolean; panel: boolean }, now = new Date()): Pick<PrState, 'panelAt' | 'owed'> {
+  if (r.oneReader && r.since) return { panelAt: prev.panelAt, owed: prev.owed ?? { since: r.since } };
+  const covers = !r.since || !prev.owed || r.since === prev.owed.since;
+  return { panelAt: r.panel ? now.toISOString() : prev.panelAt, owed: covers ? undefined : prev.owed };
 }
 
 export const emptyPr = (head: string): PrState => ({ head, reviewedAt: '', reviewIds: [], commentIds: [], replyIds: [], handled: [], reactions: {} });

@@ -32,7 +32,7 @@ export interface Tally {
 export type Outcome = { act: 'approve' | 'dismiss' | 'wait' | 'blocked'; why: string };
 
 export const POLICY_PATH = '.github/sous.json';
-/** Held for a question: the check's title, which is how a teammate's Sous reads it. */
+/** Held for a question, or for the full panel's turn: the check's title, which is how a teammate's Sous reads it. */
 export const HELD_TITLE = 'Held for a question';
 
 /**
@@ -51,7 +51,7 @@ export function decide(t: Tally): Outcome {
 
   const no = (why: string): Outcome => ({ act: 'dismiss', why });
   if (!t.policy?.approve) return no(`${POLICY_PATH} on the base branch does not allow approvals`);
-  if (onHead.some((b) => b.state === 'held')) return no('an open question holds a finding');
+  if (onHead.some((b) => b.state === 'held')) return no('an open question, or a full review still to come, holds a pass');
   if (t.openThreads) return no(`${t.openThreads} Sous ${t.openThreads === 1 ? 'thread is' : 'threads are'} unresolved`);
   const globs = [POLICY_PATH, ...t.policy.protected];
   const hit = t.changed.find((p) => globs.some((g) => matchesGlob(p, g)));

@@ -173,3 +173,14 @@ test('a checklist loads only for its file types, for a lens that runs', async ()
   assert.deepEqual(checklists(['x/action.yaml'], ['correctness', 'pr-hygiene']), [{ name: 'github-workflows', lens: 'correctness' }]);
   assert.deepEqual(checklists(['q.sql'], ['light']), [{ name: 'sql', lens: 'light' }]);
 });
+
+test('between two panels one reader takes a push of any size and risk, and a re-review panel has no pr-hygiene lens', () => {
+  const files = [f('services/api/src/payments/charge.ts', 600), f('db/migrations/0001.sql', 40)];
+  const opts = { stacked: false, orgRules: true, incremental: true };
+  const one = plan(files, { ...opts, oneReader: true });
+  assert.deepEqual([one.lenses, one.oneReader, one.missedPass, one.secondPass], [['light'], true, false, []]);
+  assert.ok(one.risk < 40 && one.fullLenses!.includes('security'), 'no adversarial round, and the full set is there to call in');
+  const panel = plan(files, opts);
+  assert.ok(panel.lenses.length > 5 && !panel.lenses.includes('pr-hygiene') && !panel.oneReader);
+  assert.ok(plan(files, { ...opts, incremental: false }).lenses.includes('pr-hygiene'));
+});

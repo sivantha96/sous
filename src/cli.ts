@@ -38,7 +38,7 @@ import { statSync } from 'node:fs';
 import { diffTerms, factState, generalOnly, namesPr, parseBullets, pinBullet, scopeMatches, searchMemory, type Bullet, type Cite } from './memory.ts';
 import { gapSeconds, sleepGaps } from './usage.ts';
 import { AI_CONFIG, CONVENTION_FILES, isNoise, sparsePatterns } from './noise.ts';
-import { askByHand, askedByHand, askedEver, askedYou, emptyPr, keyIn, loadState, logEvent, prKey, readEvents, repoArg, releaseLock, prLocksHeld, learnDue, recordLearnRound, releasePrLock, saveState, takeLock, takePrLock, watchedOrg, type LoggedEvent } from './state.ts';
+import { askByHand, askedByHand, askedEver, askedYou, afterReview, emptyPr, keyIn, loadState, logEvent, prKey, readEvents, repoArg, releaseLock, prLocksHeld, learnDue, recordLearnRound, releasePrLock, saveState, takeLock, takePrLock, watchedOrg, type LoggedEvent, type PrState } from './state.ts';
 
 const run = promisify(execFile);
 
@@ -67,6 +67,38 @@ function draftFile(org: string, repo: string, n: string | number, head: string, 
   const name = `${repo.split('/')[1]}-${n}-${head.slice(0, 12)}.${ext}`;
   return ['', ...readdirSync(drafts).filter((d) => d.startsWith('stale-')).sort().reverse()].map((d) => join(drafts, d, name)).find((f) => existsSync(f));
 }
+/** What this head's review leaves for the next panel, from its plan and whether its one reader asked for the full set. No plan (a hand-made draft) changes nothing. */
+function reviewLeaves(org: string, repo: string, n: string | number, head: string, prev: PrState): Pick<PrState, 'panelAt' | 'owed'> {
+  const planned = readJson<{ lenses?: string[]; light?: boolean; oneReader?: boolean; since?: string } | null>(draftFile(org, repo, n, head, 'plan.json') ?? '', null);
+  if (!planned?.lenses) return { panelAt: prev.panelAt, owed: prev.owed };
+  const escalated = !!readJson<{ escalate?: string }>(draftFile(org, repo, n, head, 'lens-light.json') ?? '', {}).escalate;
+  return afterReview(prev, { since: planned.since, oneReader: !!planned.oneReader && !escalated, panel: !planned.light || escalated });
+}
+
+/** What this PR's reviews from `since` on wrote down: the points they dropped, newest first, and the files they opened. */
+function sinceReview(org: string, repo: string, n: string, since: string): { dropped: { claim?: string; why?: string }[]; opened: string[] } {
+  const first = draftFile(org, repo, n, since, 'verified.json');
+  if (!first) return { dropped: [], opened: [] };
+  const drafts = join(orgDir(org), 'drafts');
+  const from = statSync(first).mtimeMs;
+  const prefix = `${repo.split('/')[1]}-${n}-`;
+  const verified = [drafts, ...readdirSync(drafts).filter((d) => d.startsWith('stale-')).map((d) => join(drafts, d))]
+    .flatMap((dir) => readdirSync(dir).filter((f) => f.startsWith(prefix) && /^[0-9a-f]{12}\.verified\.json$/.test(f.slice(prefix.length))).map((f) => ({ dir, stem: f.slice(0, -'.verified.json'.length), at: statSync(join(dir, f)).mtimeMs })))
+    .filter((v) => v.at >= from)
+    .sort((a, b) => b.at - a.at);
+  const dropped = verified.flatMap((v) => readJson<{ dropped?: { claim?: string; why?: string }[] }>(join(v.dir, `${v.stem}.verified.json`), {}).dropped ?? []).filter((d) => d.claim);
+  const opened = verified.flatMap((v) => readdirSync(v.dir).filter((f) => f.startsWith(`${v.stem}.lens-`) && f.endsWith('.json')).flatMap((f) => {
+    // A lens file is a model's own JSON: one that does not parse only loses its list.
+    try {
+      const { checked } = JSON.parse(readFileSync(join(v.dir, f), 'utf8')) as { checked?: unknown };
+      return Array.isArray(checked) ? checked.filter((p): p is string => typeof p === 'string') : [];
+    } catch {
+      return [];
+    }
+  }));
+  return { dropped: dropped.slice(0, 30), opened: [...new Set(opened)] };
+}
+
 /** The line that ends every comment. A shared bot posts for several people, so there it names whose Sous wrote it. */
 const attributionOf = (config: Config, profile: Profile, bot: Bot | null): string => (bot ? `From ${profile.ghAccount}'s Sous` : config.attribution);
 
@@ -754,6 +786,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const state = loadState(draft.org);
     const key = keyIn(state, prKey(draft.repo, draft.number));
     const prev = state.prs[key] ?? emptyPr(draft.head);
+    const leaves = reviewLeaves(draft.org, draft.repo, draft.number, draft.head, prev);
 
     const reviews = await getAll<{ id: number; user: { login: string } | null; commit_id: string; state?: string }>(gh, `repos/${draft.repo}/pulls/${draft.number}/reviews?per_page=100`);
     const blocking = reviews.find((r) => r.user?.login === poster && r.state === 'PENDING');
@@ -766,7 +799,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       const comments = (await get<{ id: number; body: string; in_reply_to_id?: number }[]>(gh, `repos/${draft.repo}/pulls/${draft.number}/reviews/${r.id}/comments?per_page=100`)).filter((c) => !c.in_reply_to_id && !prev.replyIds.includes(c.id));
       // A teammate's Sous posts from the same bot on the same head: only the attribution says whose review it is.
       if (!comments.some((c) => c.body.includes(marker(draft.head)) && (!bot || c.body.includes(`_${attribution}_`)))) continue;
-      state.prs[key] = { ...prev, head: draft.head, reviewedAt: new Date().toISOString(), reviewIds: [...prev.reviewIds, r.id], commentIds: [...prev.commentIds, ...comments.map((c) => c.id)] };
+      state.prs[key] = { ...prev, head: draft.head, reviewedAt: new Date().toISOString(), reviewIds: [...prev.reviewIds, r.id], commentIds: [...prev.commentIds, ...comments.map((c) => c.id)], ...leaves };
       saveState(draft.org, state);
       logEvent(draft.org, 'adopted', { pr: key, head: draft.head, reviewId: r.id, comments: comments.length });
       await finishCheck(profile, draft.repo, draft.number, draft.head, state.prs[key]!.reviewIds, { comments: comments.length, severe: r.state === 'CHANGES_REQUESTED', reviewId: r.id });
@@ -847,7 +880,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const hasBody = !!draft.bodyPoints?.some((p) => p.trim());
     if (keep.length === 0 && failing.size === 0 && !hasBody) {
       // Every point is one Sous already made on this PR, or waits for the next review: the head is reviewed, nothing new to say.
-      state.prs[key] = { ...prev, head: draft.head, reviewedAt: new Date().toISOString(), ...(reviewedBase ? { mergeBase: reviewedBase } : {}), patchId: move ? undefined : patchId(live) };
+      state.prs[key] = { ...prev, head: draft.head, reviewedAt: new Date().toISOString(), ...(reviewedBase ? { mergeBase: reviewedBase } : {}), patchId: move ? undefined : patchId(live), ...leaves };
       saveState(draft.org, state);
       logEvent(draft.org, 'reviewed', { pr: key, head: draft.head, event: 'NONE', findings: [], allDuplicates: dropped });
       await finishCheck(profile, draft.repo, draft.number, draft.head, prev.reviewIds, { comments: 0, severe, teammateBlock });
@@ -881,7 +914,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     if (wasRequested && !(await requested()).includes(me)) {
       await send(gh, 'POST', `repos/${draft.repo}/pulls/${draft.number}/requested_reviewers`, { reviewers: [me] }).catch((e: Error) => logEvent(draft.org, 'request-not-restored', { pr: key, error: e.message.slice(0, 200) }));
     }
-    state.prs[key] = { ...prev, head: draft.head, reviewedAt: new Date().toISOString(), reviewIds: [...prev.reviewIds, reviewId], commentIds: [...prev.commentIds, ...commentIds], ...(reviewedBase ? { mergeBase: reviewedBase } : {}), patchId: move ? undefined : patchId(live) };
+    state.prs[key] = { ...prev, head: draft.head, reviewedAt: new Date().toISOString(), reviewIds: [...prev.reviewIds, reviewId], commentIds: [...prev.commentIds, ...commentIds], ...(reviewedBase ? { mergeBase: reviewedBase } : {}), patchId: move ? undefined : patchId(live), ...leaves };
     saveState(draft.org, state);
     logEvent(draft.org, 'reviewed', { pr: key, head: draft.head, event: payload.event ?? 'PENDING', reviewId, ...(check ? { rewritten: check.rewrite!.length } : {}), findings: keep.map((f) => ({ severity: f.severity, path: f.path, line: f.line, id: f.id, memory: f.memory ?? [] })) });
     await finishCheck(profile, draft.repo, draft.number, draft.head, state.prs[key]!.reviewIds, { comments: commentIds.length, severe, teammateBlock, reviewId });
@@ -929,7 +962,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const [org, rawRepo, n, head] = positionals;
     const repo = rawRepo && org ? repoArg(org, rawRepo) : rawRepo;
     if (!org || !repo || !n || !head || !/^[0-9a-f]{40}$/.test(head) || !values.verified) throw new Error('usage: sous mark <org> <owner/repo> <number> <40-char head> --verified <verifier.json>');
-    const v = JSON.parse(readFileSync(values.verified, 'utf8')) as { kept?: { ownerDecision?: boolean }[]; dropped?: unknown[] };
+    const v = JSON.parse(readFileSync(values.verified, 'utf8')) as { kept?: { ownerDecision?: boolean }[]; dropped?: unknown[]; nothingNew?: { since?: string } };
     if (!Array.isArray(v.kept) || !Array.isArray(v.dropped)) throw new Error('the verifier output has no kept and dropped lists; not marking the head as reviewed');
     if (v.kept.some((k) => !k.ownerDecision)) throw new Error('the verifier kept findings; post them instead of marking');
     const state = loadState(org);
@@ -945,7 +978,10 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const base = await get<{ merge_base_commit: { sha: string } }>(gh, `repos/${repo}/compare/${encodeURIComponent(pull.base.ref)}...${head}`)
       .then((c) => c.merge_base_commit.sha)
       .catch(() => undefined);
-    state.prs[key] = { ...(state.prs[key] ?? emptyPr(head)), head, reviewedAt: new Date().toISOString(), ...(base ? { mergeBase: base } : {}), patchId: files ? patchId(files) : undefined };
+    const prev = state.prs[key] ?? emptyPr(head);
+    // Nothing the PR owns changed since the head it was compared with, so no plan was made: what was owed from there is settled.
+    const leaves = v.nothingNew ? afterReview(prev, { since: v.nothingNew.since, oneReader: false, panel: false }) : reviewLeaves(org, repo, n, head, prev);
+    state.prs[key] = { ...prev, head, reviewedAt: new Date().toISOString(), ...(base ? { mergeBase: base } : {}), patchId: files ? patchId(files) : undefined, ...leaves };
     saveState(org, state);
     logEvent(org, 'reviewed', { pr: key, head, event: 'NONE', findings: [], droppedByVerifier: v.dropped.length });
     await finishCheck(loadProfile(org), repo, Number(n), head, state.prs[key]!.reviewIds, { comments: 0, severe: false });
@@ -1802,10 +1838,10 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
 
   /** How deep to review: lenses, the missed pass and risk drivers, from the changed paths alone. */
   async plan(args) {
-    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { since: { type: 'string' }, session: { type: 'string' } } });
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { since: { type: 'string' }, session: { type: 'string' }, 'one-reader': { type: 'boolean' } } });
     const [org, rawRepo, n] = positionals;
     const repo = rawRepo && org ? repoArg(org, rawRepo) : rawRepo;
-    if (!org || !repo || !n) throw new Error('usage: sous plan <org> <owner/repo> <number> [--since <reviewed head>] [--session <session id>]');
+    if (!org || !repo || !n) throw new Error('usage: sous plan <org> <owner/repo> <number> [--since <reviewed head> [--one-reader]] [--session <session id>]');
     // Another live session is reviewing this PR: its drafts are work in progress, never stale.
     const holder = values.session ? prLockHolder(org, prKey(repo, Number(n))) : null;
     const othersDrafts = holder !== null && holder !== values.session;
@@ -1868,10 +1904,10 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     const carried = values.since ? carriedFor(org, key, pull.head.sha ?? '').filter((c) => whole.some((f) => f.filename === c)) : [];
     for (const c of carried) if (!files.some((f) => f.filename === c)) files = [...files, whole.find((f) => f.filename === c)!];
     const stacked = pull.base.ref !== (pull.head.repo?.default_branch ?? 'main');
-    const p = plan(files, { stacked, orgRules: profile.ruleSources.length > 0, body: stripHidden(pull.body ?? '').text, carried, incremental: !!values.since });
+    const p = plan(files, { stacked, orgRules: profile.ruleSources.length > 0, body: stripHidden(pull.body ?? '').text, carried, incremental: !!values.since, oneReader: !!values.since && values['one-reader'] });
     if (pull.head.sha) recordCapped(org, key, pull.head.sha, p.capped, carried);
     if (p.tooLarge) logEvent(org, 'skipped', { pr: key, why: `too large: ${files.reduce((s, f) => s + f.additions + f.deletions, 0)} changed lines; name the commit range to review or retarget the base` });
-    const out = { ...p, ...(carried.length ? { carried } : {}), ...(noPatch.length ? { noPatch } : {}), ...(alreadyOnBase.length ? { alreadyOnBase } : {}) };
+    const out = { ...p, ...(values.since ? { since: values.since } : {}), ...(carried.length ? { carried } : {}), ...(noPatch.length ? { noPatch } : {}), ...(alreadyOnBase.length ? { alreadyOnBase } : {}) };
     // `post` reads the risk here: a review at 40 or more needs its adversarial round.
     if (pull.head.sha && existsSync(drafts) && !othersDrafts) writeJson(join(drafts, `${repo.split('/')[1]}-${n}-${pull.head.sha.slice(0, 12)}.plan.json`), out);
     print({ ...out, ...(old.length ? { staleDraftsMoved: old.length } : {}) });
@@ -1938,10 +1974,10 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
    * when it was pushed since (run it again at the printed `now`).
    */
   async prepare(args) {
-    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { since: { type: 'string' }, session: { type: 'string' }, replay: { type: 'boolean' }, before: { type: 'string' }, exclude: { type: 'string' } } });
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { since: { type: 'string' }, 'one-reader': { type: 'boolean' }, session: { type: 'string' }, replay: { type: 'boolean' }, before: { type: 'string' }, exclude: { type: 'string' } } });
     const [org, rawRepo, n, head, baseArg] = positionals;
     const repo = rawRepo && org ? repoArg(org, rawRepo) : rawRepo;
-    if (!org || !repo || !n || !head || !baseArg || (values.replay && !values.before)) throw new Error('usage: sous prepare <org> <owner/repo> <number> <head> <base> [--since <reviewed head>] [--session <id>] [--replay --before <iso> --exclude <login>]');
+    if (!org || !repo || !n || !head || !baseArg || (values.replay && !values.before)) throw new Error('usage: sous prepare <org> <owner/repo> <number> <head> <base> [--since <reviewed head> [--one-reader]] [--session <id>] [--replay --before <iso> --exclude <login>]');
     // Each part is this CLI's own command, so it means the same here as when an agent runs it alone.
     const self = async (...a: string[]) =>
       run(process.execPath, [join(import.meta.dirname, 'cli.ts'), ...a], { maxBuffer: 256 * 1024 * 1024 }).then(
@@ -1967,7 +2003,7 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     // A replay case is the PR as it was: it is planned from its own checkout, never from the live PR.
     const planned = values.replay
       ? plan(checkout.files.filter((f) => !isNoise(f.path)).map((f) => ({ filename: f.path, additions: f.added, deletions: f.deleted })), { stacked: !SHA.test(baseArg) && baseArg !== (pull.head.repo?.default_branch ?? 'main'), orgRules: profile.ruleSources.length > 0, body: stripHidden(pull.body ?? '').text })
-      : (JSON.parse((await self('plan', org, repo, n, ...sinceArgs, ...(values.session ? ['--session', values.session] : []))).out) as ContextInput['plan'] & ReturnType<typeof plan>);
+      : (JSON.parse((await self('plan', org, repo, n, ...sinceArgs, ...(values['one-reader'] ? ['--one-reader'] : []), ...(values.session ? ['--session', values.session] : []))).out) as ContextInput['plan'] & ReturnType<typeof plan>);
     if (!values.replay && !planned.tooLarge) await startCheck(profile, repo, Number(n), head);
     if (planned.tooLarge) {
       print({ tooLarge: true, files: checkout.files.length, base });
@@ -2076,9 +2112,8 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
       return { name, inRepo, elsewhere: i >= 5 ? 'not established' : `${hits.length ? `a match for one of these names in ${[...new Set(hits)].join(', ')}` : 'no match'}${failed ? '; the search did not finish, so not established' : ''}` };
     }));
 
-    // What the last review checked and dropped is on no thread, so a lens would raise it again.
-    const lastFile = values.since ? draftFile(org, repo, n, values.since, 'verified.json') : undefined;
-    const droppedBefore = lastFile ? (readJson<{ dropped?: { claim?: string; why?: string }[] }>(lastFile, {}).dropped ?? []).filter((d) => d.claim) : [];
+    // What earlier reviews checked and dropped is on no thread, so a lens would raise it again.
+    const last = values.since ? sinceReview(org, repo, n, values.since) : { dropped: [], opened: [] };
 
     // Only the main session can call the org's knowledge base, so it asks and saves the answers. It knows today, so a replay never asks.
     const graph = profile.knowledgeGraph && !values.replay ? { mcp: profile.knowledgeGraph.mcp, file: `${stem}.graph.md`, repo: repo.split('/')[1]!, names, paths: reviewed.filter((f) => !isNoise(f)).slice(0, 5) } : null;
@@ -2087,16 +2122,16 @@ const commands: Record<string, (args: string[]) => Promise<number>> = {
     writeFileSync(contextFile, renderContext({
       repo, number: Number(n), head, title: stripHidden(pull.title).text, base: values.replay ? baseArg : base, headRef: pull.head.ref, prText, checkout, ...(values.since ? { since: values.since } : {}), plan: planned, added,
       stacked: { ...(parent ? { parent: { number: parent.number, head: parent.head.sha } } : {}), children: others.filter((p) => p.base.ref === pull.head.ref).map((p) => ({ number: p.number, ref: p.head.ref, head: p.head.sha })), above: above.map((p) => p.number), tops: tops.map((p) => ({ number: p.number, head: p.head.sha })), siblings },
-      comments: comments.filter(shown), threads, reviews: reviews.filter(shown), conversation: conversation.filter(shown), droppedBefore, author: pull.user?.login ?? 'ghost', checks: checks?.map((x) => ({ name: x.name, conclusion: x.conclusion ?? x.status })) ?? null, ciLogs, screenshots, rules,
-      // Best match first. No scoped rule is dropped, but past the first 40 each is one line; its `at` says where the rest is.
-      memory: memory.map((m, i) => ({ at: m.at, trust: m.trust, text: trimBullet(m.text, i < 40 ? 700 : 320) })),
+      comments: comments.filter(shown), threads, reviews: reviews.filter(shown), conversation: conversation.filter(shown), droppedBefore: last.dropped, openedBefore: last.opened, author: pull.user?.login ?? 'ghost', checks: checks?.map((x) => ({ name: x.name, conclusion: x.conclusion ?? x.status })) ?? null, ciLogs, screenshots, rules,
+      // Best match first. No scoped rule is dropped, but past the first 40 (15 on a re-review) each is cut short; its `at` says where the rest is.
+      memory: memory.map((m, i) => ({ at: m.at, trust: m.trust, text: trimBullet(m.text, values.since ? (i < 15 ? 500 : 200) : i < 40 ? 700 : 320) })),
       questions: (existsSync(questionsFile) ? openQuestions(readFileSync(questionsFile, 'utf8')) : []).filter((q) => !values.replay || !namesPr(`${q.heading}\n${q.body}`, repo, n)),
       checklists: checklists(reviewed, planned.lenses).map((x) => ({ file: join(import.meta.dirname, '..', 'prompts', 'checks', `${x.name}.md`), lens: x.lens })), ...(graph ? { graphFile: graph.file } : {}),
       unowned: owned.unowned, skills, links: [...linked.saved.map((l) => `${l.link}, saved at ${l.file}`), ...linked.skipped.map((l) => `${l.link}, not saved: ${l.why}`)], uses,
     }));
     print({
       contextFile, prText, tree: checkout.tree, diffFile: checkout.diffFile, ...(checkout.sinceDiffFile ? { sinceDiffFile: checkout.sinceDiffFile } : {}), draftStem: stem,
-      risk: planned.risk, lenses: planned.lenses, ...(planned.light ? { light: true, fullLenses: planned.fullLenses } : {}), missedPass: planned.missedPass, secondPass: planned.secondPass, filesRead: planned.order.length - planned.capped.length, filesTotal: planned.order.length, capped: planned.capped.slice(0, 10), ...(graph ? { graph } : {}),
+      risk: planned.risk, lenses: planned.lenses, ...(planned.light ? { light: true, fullLenses: planned.fullLenses } : {}), ...(planned.oneReader ? { oneReader: true } : {}), missedPass: planned.missedPass, secondPass: planned.secondPass, filesRead: planned.order.length - planned.capped.length, filesTotal: planned.order.length, capped: planned.capped.slice(0, 10), ...(graph ? { graph } : {}),
     });
     return 0;
   },

@@ -6,7 +6,7 @@ import { isPaused, loadConfig, type Profile } from './config.ts';
 import { getAll, ghFor, send, type Gh } from './gh.ts';
 import { orgDir, readJson, writeJson } from './home.ts';
 import { namesPr, openQuestions } from './post.ts';
-import { LOCK_MINUTES, logEvent, prKey, prLockHolder } from './state.ts';
+import { keyIn, loadState, LOCK_MINUTES, logEvent, prKey, prLockHolder } from './state.ts';
 
 /** This person's check on one PR. The check is also their vote, so a teammate's Sous has a check of its own. */
 interface CheckRecord {
@@ -19,7 +19,7 @@ interface CheckRecord {
   comments?: number;
   /** Found a blocker a teammate's Sous had posted. This person's own blocks are read from the PR, so a dismissed one stops counting. */
   teammateBlock?: boolean;
-  /** An open question names the PR, so this pass does not let the bot approve. */
+  /** An open question names the PR, or the full panel has not read its last push: this pass does not let the bot approve. */
   held?: boolean;
 }
 
@@ -72,9 +72,11 @@ const update = (bot: Gh, r: CheckRecord, body: object): Promise<unknown> => send
 const cancelled = completed('cancelled', 'Review did not finish', 'Sous reviews this commit again on its next run.');
 
 /** What the check says once a review is done. Fixed words only: no model text reaches it. */
-export function verdict(comments: number, blocked: boolean, held = false): ReturnType<typeof completed> {
+export function verdict(comments: number, blocked: boolean, held: false | 'question' | 'panel' = false): ReturnType<typeof completed> {
   const count = `${comments} ${comments === 1 ? 'comment' : 'comments'}`;
   if (blocked) return completed('failure', 'Changes requested', `A critical or high finding is open. This review posted ${count}.`);
+  // Teammates' machines read the hold from the title, older ones too, so both holds carry the same one.
+  if (held === 'panel') return completed('neutral', HELD_TITLE, `One reader read the latest push. The full review of it follows within about 3 hours. This review posted ${count}.`);
   if (held) return completed('neutral', HELD_TITLE, `An open question holds a finding on this PR. This review posted ${count}.`);
   if (comments) return completed('neutral', count, 'Nothing here blocks the merge.');
   return completed('success', 'No new findings', 'Sous read this commit and has nothing to add.');
@@ -115,10 +117,12 @@ async function standing(gh: Gh, repo: string, n: number, own: number[]): Promise
   return reviews.some((r) => own.includes(r.id) && r.state === 'CHANGES_REQUESTED');
 }
 
-/** Whether an open question in this person's questions.md names the PR. */
-function held(org: string, repo: string, n: number): boolean {
+/** What keeps this pass from approving: an open question in this person's questions.md that names the PR, or a push the full panel has not read. */
+function held(org: string, repo: string, n: number): false | 'question' | 'panel' {
   const file = join(orgDir(org), 'questions.md');
-  return existsSync(file) && openQuestions(readFileSync(file, 'utf8')).some((q) => namesPr(repo, n).test(q.where));
+  if (existsSync(file) && openQuestions(readFileSync(file, 'utf8')).some((q) => namesPr(repo, n).test(q.where))) return 'question';
+  const state = loadState(org);
+  return state.prs[keyIn(state, prKey(repo, n))]?.owed ? 'panel' : false;
 }
 
 /** Ends the check with this person's vote. `own` is every review their Sous posted on the PR: an old block that still stands counts. */
@@ -135,7 +139,7 @@ export const finishCheck = (profile: Profile, repo: string, n: number, head: str
       id = old.id;
       await update(bot, old, body);
     } else id = (await send<{ id: number }>(bot, 'POST', `repos/${repo}/check-runs`, { name: checkName(profile), head_sha: head, ...body })).id;
-    write(profile.org, { id, repo, number: n, head, done: true, comments: vote.comments, teammateBlock: vote.teammateBlock, held: hold });
+    write(profile.org, { id, repo, number: n, head, done: true, comments: vote.comments, teammateBlock: vote.teammateBlock, held: !!hold });
   }, true);
 
 /** After a block is dismissed: the same vote, without it. */
