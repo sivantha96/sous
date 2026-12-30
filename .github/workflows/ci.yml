@@ -14,8 +14,9 @@ concurrency:
 
 jobs:
   check:
-    # macOS is what Sous supports in full: the App key lives in its Keychain.
-    runs-on: macos-latest
+    # Sous runs on macOS, but its Mac runners were often busy until the job was cancelled. The one macOS-only
+    # part, the Keychain, is faked in the tests.
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
