@@ -190,6 +190,13 @@ test('decisions checks a quote of the description against the title and descript
   writeFileSync(`${stem}.pr-text.md`, '# T\n\nThis adds a\nretry.\n\n## Conversation\n\nsaid below\n');
   const r = missing();
   assert.deepEqual([r.code, r.json().prTextMissing], [1, ['a-2', 'a-4']]);
+  // In an eval the verified file is in the run folder, and the PR text stays in the org's drafts.
+  const runDir = join(c.orgDir, 'replay', 'runs', 'x-r1');
+  mkdirSync(runDir, { recursive: true });
+  mkdirSync(join(c.orgDir, 'drafts'));
+  for (const f of ['lens-a.json', 'verified.json']) writeFileSync(join(runDir, `r-1-abc.${f}`), readFileSync(`${stem}.${f}`));
+  writeFileSync(join(c.orgDir, 'drafts', 'r-1-abc.pr-text.md'), readFileSync(`${stem}.pr-text.md`));
+  assert.deepEqual(c.run(['decisions', join(runDir, 'r-1-abc.verified.json')]).json().prTextMissing, ['a-2', 'a-4']);
 });
 
 test('post refuses a draft with findings until the judge has read it', () => {

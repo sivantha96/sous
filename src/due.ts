@@ -1,7 +1,7 @@
 import type { Profile } from './config.ts';
 import { get, getAll, type Gh } from './gh.ts';
 import { hasMarker } from './post.ts';
-import { askedByHand, askedEver, prKey, type OrgState } from './state.ts';
+import { askedByHand, askedEver, panelDue, prKey, type OrgState } from './state.ts';
 import { threadSignals, type PrComment, type ThreadSignal } from './threads.ts';
 
 /** REPLY: teammates replied or reacted on Sous's comments, with no new push to review. REREQUESTED: the author asked for your review again after Sous's last review, with no new push. */
@@ -22,6 +22,8 @@ export interface DueItem {
   /** `incremental`: the previous head is an ancestor, so `sous checkout --since` reviews only the files whose own patch changed after `since` (a base merge alone changes none). */
   scope: 'full' | 'incremental';
   since?: string;
+  /** The full panel read this PR a short while ago: one reader takes this push, and the next panel reads it too. */
+  oneReader?: true;
   /** On a pushed PR: the merge base Sous recorded and the one now, so a learning round can tell why a push was reviewed in full. */
   seenMergeBase?: string;
   mergeBase?: string;
@@ -190,13 +192,14 @@ export async function findDue(gh: Gh, profile: Profile, state: OrgState, me: str
     let read: Promise<(PrComment & { pull_request_review_id?: number | null })[]> | undefined;
     const comments = () => (read ??= getAll<PrComment & { pull_request_review_id?: number | null }>(gh, `repos/${repo}/pulls/${item.number}/comments?per_page=100`));
     const threads = seen?.commentIds.length ? threadSignals(await comments(), seen, me, pull.user.login === me) : [];
-    const pushed = classify(state, repo, item.number, pull.head.sha);
-    if (!pushed && seen?.reviewedAt && requested.has(`${item.repository_url}#${item.number}`)) {
-      const events = await getAll<TimelineEvent>(gh, `repos/${repo}/issues/${item.number}/timeline?per_page=100`);
-      if (rerequestedAfter(events, me, seen.reviewedAt)) {
-        due.push({ org: profile.org, repo, number: item.number, title: pull.title, head: pull.head.sha, base: pull.base.ref, reason: 'REREQUESTED', threads, scope: 'full' });
-        return;
-      }
+    // Pushes only one reader has read are due again for the panel, with or without a new push.
+    const owedPanel = !!seen?.owed && panelDue(seen);
+    const pushed = classify(state, repo, item.number, pull.head.sha) ?? (owedPanel ? 'PUSHED' : null);
+    const asksAgain = async () => !!seen?.reviewedAt && requested.has(`${item.repository_url}#${item.number}`)
+      && rerequestedAfter(await getAll<TimelineEvent>(gh, `repos/${repo}/issues/${item.number}/timeline?per_page=100`), me, seen.reviewedAt);
+    if (!pushed && (await asksAgain())) {
+      due.push({ org: profile.org, repo, number: item.number, title: pull.title, head: pull.head.sha, base: pull.base.ref, reason: 'REREQUESTED', threads, scope: 'full' });
+      return;
     }
     if (!pushed && threads.length === 0) return;
     if (!pushed) {
@@ -226,10 +229,13 @@ export async function findDue(gh: Gh, profile: Profile, state: OrgState, me: str
         get<{ merge_base_commit: { sha: string } }>(gh, `repos/${repo}/compare/${encodeURIComponent(pull.base.ref)}...${pull.head.sha}`).catch(() => null),
       ]);
       const s = pushScope(seen, { compareStatus: delta.status, mergeBase: base?.merge_base_commit.sha ?? '', patchId: patchId(fileList) });
-      if (s === 'skip') return void rebased.push({ pr: key, head: pull.head.sha, mergeBase: base?.merge_base_commit.sha });
-      scope = s;
+      if (s === 'skip' && !owedPanel) return void rebased.push({ pr: key, head: pull.head.sha, mergeBase: base?.merge_base_commit.sha });
+      // The patch is the one a single reader read: the panel still reads what it has not seen.
+      scope = s === 'skip' ? 'incremental' : s;
       bases = { ...(seen.mergeBase ? { seenMergeBase: seen.mergeBase } : {}), ...(base ? { mergeBase: base.merge_base_commit.sha } : {}) };
     }
+    // Someone who asks again wants the full panel now, not one reader.
+    const oneReader = scope === 'incremental' && !!seen && !panelDue(seen) && !(await asksAgain());
     due.push({
       org: profile.org,
       repo,
@@ -240,7 +246,8 @@ export async function findDue(gh: Gh, profile: Profile, state: OrgState, me: str
       reason,
       threads,
       scope,
-      ...(scope === 'incremental' && seen ? { since: seen.head } : {}),
+      ...(scope === 'incremental' && seen ? { since: oneReader ? seen.head : (seen.owed?.since ?? seen.head) } : {}),
+      ...(oneReader ? { oneReader } : {}),
       ...bases,
     });
   }

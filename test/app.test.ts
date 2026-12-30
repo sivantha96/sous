@@ -64,6 +64,10 @@ test('app create takes only the reply that carries its own state', async (t) => 
 test('the verdict: a blocker fails the check, comments alone are neutral, nothing passes', () => {
   assert.deepEqual([verdict(2, true).conclusion, verdict(2, false).conclusion, verdict(0, false).conclusion], ['failure', 'neutral', 'success']);
   assert.equal(verdict(1, false).output.title, '1 comment');
+  const waits = verdict(0, false, 'panel');
+  assert.deepEqual([waits.conclusion, waits.output.title], ['neutral', 'Held for a question'], 'the title every Sous reads as a hold');
+  assert.match(waits.output.summary, /full review of it follows/);
+  assert.equal(verdict(0, true, 'panel').conclusion, 'failure', 'a blocker still blocks');
 });
 
 /**
@@ -126,7 +130,7 @@ test('app join stores the key, finds the installation and saves the App; org add
 });
 
 /** One clone with a PR that changes a.ts line 2, and a post of one finding on it. */
-function posting(c: ReturnType<typeof withApp>, severity: string, opts: { author?: string; reviews?: unknown[]; more?: Record<string, unknown> } = {}) {
+function posting(c: ReturnType<typeof withApp>, severity: string, opts: { author?: string; reviews?: unknown[]; more?: Record<string, unknown>; pr?: object } = {}) {
   const clone = join(c.home, 'cache', 'o', 'r');
   mkdirSync(clone, { recursive: true });
   const git = (...a: string[]) => spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd: clone, encoding: 'utf8' }).stdout.trim();
@@ -139,7 +143,7 @@ function posting(c: ReturnType<typeof withApp>, severity: string, opts: { author
   writeFileSync(join(clone, 'a.ts'), 'a1\na2 changed\na3\n');
   git('commit', '-qam', 'change');
   const head = git('rev-parse', 'HEAD');
-  c.setState(emptyPr(OTHER));
+  c.setState({ ...emptyPr(OTHER), ...opts.pr });
   const draft = join(c.home, 'draft.json');
   const finding = { id: 'a-1', severity, path: 'a.ts', line: 2, quote: 'a2 changed', body: 'this drops the old value', evidence: [{ path: 'a.ts', line: 2, quote: 'a2 changed' }], counterEvidence: [{ path: 'c.ts', line: 1, quote: 'c1' }] };
   writeFileSync(draft, JSON.stringify({ org: 'o', repo: 'o/r', number: 1, head, findings: [finding] }));
@@ -169,6 +173,13 @@ test('post writes the review and the check as the bot, signed with whose Sous it
   assert.deepEqual(writes.map((w) => w.token), ['bot-token', 'bot-token']);
   assert.deepEqual(JSON.parse(c.appCalls()[0][2]).repositories, ['r'], 'the token reaches the one repo');
   assert.equal(c.check().done, true);
+});
+
+test('a push only one reader has read holds the check, so the bot does not approve it', () => {
+  const c = withApp();
+  const { r, sent } = posting(c, 'minor', { pr: { panelAt: new Date().toISOString(), owed: { since: OTHER } } });
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual([sent[1].conclusion, sent[1].output.title, c.check().held], ['neutral', 'Held for a question', true]);
 });
 
 test('minor comments leave a neutral check', () => {

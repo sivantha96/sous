@@ -47,3 +47,18 @@ test('a bare repo name gets the org as its owner; a full name is kept', async ()
   assert.equal(repoArg('acme', 'acme/api'), 'acme/api');
   assert.equal(repoArg('a', 'other/x'), 'other/x');
 });
+
+test('a push only one reader read stays owed until a panel reads from where the last one stopped', async () => {
+  const { afterReview } = await import('../src/state.ts');
+  const now = new Date('2026-01-01T03:00:00Z');
+  const panelAt = '2026-01-01T00:00:00Z';
+  const reader = (since: string) => ({ since, oneReader: true, panel: false });
+  const panel = (since?: string) => ({ ...(since ? { since } : {}), oneReader: false, panel: true });
+  const owed = afterReview({ panelAt }, reader('h0'), now);
+  assert.deepEqual(owed, { panelAt, owed: { since: 'h0' } });
+  assert.deepEqual(afterReview(owed, reader('h1'), now), owed, 'a second push keeps the first start');
+  assert.deepEqual(afterReview(owed, panel('h0'), now), { panelAt: now.toISOString(), owed: undefined });
+  assert.deepEqual(afterReview(owed, panel(), now).owed, undefined, 'a review of the whole PR settles it');
+  assert.deepEqual(afterReview(owed, panel('h1'), now).owed, { since: 'h0' }, 'a panel called in for one push leaves the earlier ones owed');
+  assert.deepEqual(afterReview({ panelAt }, { since: 'h0', oneReader: false, panel: false }, now), { panelAt, owed: undefined }, 'a small push owes nothing');
+});

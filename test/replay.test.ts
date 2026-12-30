@@ -92,7 +92,10 @@ test('score never accepts a run that was cut off, and evalleft lists it', async 
   const put = (path: string, v: unknown) => writeFileSync(join(c.orgDir, 'replay', path), JSON.stringify(v));
   mkdirSync(join(c.orgDir, 'replay', 'cases'), { recursive: true });
   for (const id of ['a', 'b']) put(`cases/${id}.json`, { id, gold: [{ path: 'a.ts', line: 1, text: '', source: 'inline' }] });
-  const started = c.run(['evalrun', 'o', 'base', '--cases', 'a,b', '--repeat', '1']);
+  const unasked = c.run(['evalrun', 'o', 'base', '--cases', 'a,b', '--repeat', '1']);
+  assert.match(unasked.err, /2 case-runs take about 6 million tokens.*Ask the user first/);
+  assert.deepEqual([unasked.code === 0, c.events()], [false, []], 'nothing starts, and no budget is spent, before the user agrees');
+  const started = c.run(['evalrun', 'o', 'base', '--cases', 'a,b', '--repeat', '1', '--yes']);
   assert.equal(started.code, 0, started.err);
   const dir = started.json().dirs[0];
   const at = `runs/${dir.split('/').at(-1)}`;

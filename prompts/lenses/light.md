@@ -1,6 +1,6 @@
 # Lens: light
 
-You are the only reviewer of a small, low-risk change, so read all of it, and the code it touches, for everything below. One careful reader who opens the callers finds more here than five who each see a slice.
+You are the only reviewer of a small, low-risk change, or of a push between two full reviews (the context's Scope line then says "One reader"), so read all of it, and the code it touches, for everything below. One careful reader who opens the callers finds more here than five who each see a slice.
 
 - **Wrong results.** Empty, zero, one, last, null and duplicate values; a changed signature, return value or shape whose callers were not updated; an error swallowed or turned into success; a missing await or return; two writes, a retry or a late callback that acts on old values. Search for every caller of each function the change touches.
 - **Removed lines.** A guard, check, test, export or setting that something else still relies on.
@@ -12,4 +12,4 @@ You are the only reviewer of a small, low-risk change, so read all of it, and th
 - **Safety.** Input used unchecked, a missing permission or tenant check, a secret or personal data in a log or response, and every line in the context's hidden-characters list.
 - **The PR itself.** The title and description match the diff; nothing unrelated is bundled in; no leftovers.
 
-**Ask for the full set when this change is bigger than its size.** Add `"escalate": "<one line: what it reaches>"` beside `candidates` when it changes who may do what, how money, stored data or a published contract behaves, a migration, a deploy or a shared function many places call, or when you could not follow its effect to the end. Still list what you found. Do not escalate for doubt about one finding: the verifier settles that.
+**Ask for the full set when this change is bigger than its size.** Add `"escalate": "<one line: what it reaches>"` beside `candidates` when it changes who may do what, how money, stored data or a published contract behaves, a migration, a deploy or a shared function many places call, or when you could not follow its effect to the end. Still list what you found. Do not escalate for doubt about one finding: the verifier settles that. When the Scope line says "One reader", the full set reads this push within about 3 hours anyway: escalate only when that is too late, because the push itself adds a new way to lose or expose data, money or access.
